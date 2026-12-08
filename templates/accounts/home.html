@@ -31,22 +31,22 @@
     <p class="hello">Hi, {{ user.first_name|default:user.username }}</p>
     <h1>How can we keep you safe today?</h1>
     <div class="stack">
-      <a class="hero-card" href="{% url 'session_start' %}">
+      <a class="hero-card" href="{% url 'session_start' %}" data-ask-location="start">
         <span class="play" aria-hidden="true">
           <svg viewBox="0 0 24 24"><path d="M9 7.5v9l8-4.5-8-4.5Z"/></svg>
         </span>
         <span>
           <strong>Start a Safety Session</strong>
-          <small>Commute, rideshare, walk, run, travel, or date</small>
+          <small>Walk, cycle, transit, or rideshare</small>
         </span>
       </a>
-      <a class="quiet-card" href="{% url 'safe_nearby' %}">
+      <a class="quiet-card" href="{% url 'safe_nearby' %}" data-ask-location="safe">
         <span class="glyph" aria-hidden="true">
           <svg viewBox="0 0 24 24"><path d="M12 2a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7Zm0 9.5A2.5 2.5 0 1 1 14.5 9 2.5 2.5 0 0 1 12 11.5Z"/></svg>
         </span>
         <span>
           <strong>Take me somewhere safe</strong>
-          <small>Open places near 401 W Springfield Ave, Urbana</small>
+          <small>Open places near you</small>
         </span>
       </a>
       <a class="quiet-card" href="{% url 'group_invite' %}">

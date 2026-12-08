@@ -3,39 +3,27 @@
 {% block title %}Somewhere safe · Byway{% endblock %}
 
 {% block content %}
-  <main class="screen form-screen" id="safe-nearby">
+  <main class="screen form-screen" id="safe-nearby" data-search="{% url 'safe_nearby_search' %}">
     <header class="form-head">
       <a class="back" href="{% if return_session %}{% url 'session_live' return_session %}{% else %}{% url 'home' %}{% endif %}" aria-label="{% if return_session %}Back to the trip{% else %}Back to home{% endif %}">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5 8 12l6.5 6.5 1.4-1.4L10.8 12l5.1-5.1-1.4-1.4Z"/></svg>
       </a>
       <h1>Somewhere safe</h1>
     </header>
-    <p class="fine">This demo uses {{ demo_here.label }} as your current location. These are public places open near there right now. Closer, staffed places come first. This is not a guarantee of safety. If you are in danger, call 911.</p>
-    <p class="fine">The search sends that location to OpenStreetMap.</p>
-    {% if not places %}
-      <p class="fine" id="safe-status">{% if fallback %}The place search is unavailable. Try again in a moment.{% else %}No open places turned up within about 2.5 miles.{% endif %}</p>
-    {% else %}
-      <p class="fine" id="safe-status">{% if fallback %}The live search did not answer. Campus police is the closest confirmed backup.{% else %}Pick a place. The route starts from {{ demo_here.label }}.{% endif %}</p>
-    {% endif %}
-    <form class="session-form" id="safe-form" action="{% url 'session_begin' %}" method="post" {% if not places %}hidden{% endif %}>
+    <p class="fine" id="safe-where">Share your location to see open places near you. Closer places rank higher. A staffed station still leads when it is about as close. This is not a crime score or a guarantee. If you are in danger, call 911.</p>
+    <p class="fine" id="safe-status">Asking for your location.</p>
+    <p class="fine">Somewhere safe shares your location with your preferred contact from the start. A phone text is not sent. Two missed check-ins message that contact, start recording, and open Unsafe Mode.</p>
+    <form class="session-form" id="safe-form" action="{% url 'session_begin' %}" method="post" hidden>
       {% csrf_token %}
-      <div id="safe-results" class="place-results">
-        {% for place in places %}
-          <label class="dropdown-option">
-            <input type="radio" name="safe_choice" data-name="{{ place.name }}" data-latitude="{{ place.latitude }}" data-longitude="{{ place.longitude }}">
-            <span>{{ place.name }}<small>{{ place.label }}</small></span>
-          </label>
-        {% endfor %}
-      </div>
+      <h2 class="safe-heading">Safe spaces near you</h2>
+      <div id="safe-results" class="place-results"></div>
       <fieldset>
         <legend>How you will get there</legend>
         <div class="type-grid">
           <label class="type"><input type="radio" name="trip_type" value="walk" checked><span>Walk</span></label>
-          <label class="type"><input type="radio" name="trip_type" value="rideshare"><span>Rideshare</span></label>
+          <label class="type"><input type="radio" name="trip_type" value="cycle"><span>Cycle</span></label>
           <label class="type"><input type="radio" name="trip_type" value="transit"><span>Transit</span></label>
-          <label class="type"><input type="radio" name="trip_type" value="run"><span>Run</span></label>
-          <label class="type"><input type="radio" name="trip_type" value="date"><span>Date</span></label>
-          <label class="type"><input type="radio" name="trip_type" value="travel"><span>Travel</span></label>
+          <label class="type"><input type="radio" name="trip_type" value="rideshare"><span>Rideshare</span></label>
         </div>
       </fieldset>
       <div class="field">
@@ -45,8 +33,8 @@
           <div class="dropdown-panel">
             {% for contact in contacts %}
               <label class="dropdown-option">
-                <input type="checkbox" name="share_with" value="{{ contact.id }}" data-name="{{ contact.name }}">
-                <span>{{ contact.name }}<small>{{ contact.phone }}</small></span>
+                <input type="checkbox" name="share_with" value="{{ contact.id }}" data-name="{{ contact.name }}" {% if contact.id == preferred_id %}checked{% endif %}>
+                <span>{{ contact.name }}<small>{{ contact.phone }}{% if contact.id == preferred_id %} · Preferred{% endif %}</small></span>
               </label>
             {% empty %}
               <p class="fine">No contacts yet.</p>
@@ -55,20 +43,19 @@
           </div>
         </details>
       </div>
-      <fieldset>
-        <legend>Monitoring</legend>
-        <div class="monitor">
-          <label><input type="radio" name="monitoring" value="cautious" {% if monitoring == "cautious" %}checked{% endif %}><span>Cautious</span></label>
-          <label><input type="radio" name="monitoring" value="balanced" {% if monitoring == "balanced" %}checked{% endif %}><span>Balanced</span></label>
-          <label><input type="radio" name="monitoring" value="calm" {% if monitoring == "calm" %}checked{% endif %}><span>Calm</span></label>
-        </div>
-      </fieldset>
+      <input type="hidden" name="monitoring" value="cautious">
+      <input type="hidden" name="safe_trip" value="1">
       <input type="hidden" name="destination" id="safe-destination">
       <input type="hidden" name="place_label" id="safe-label">
       <input type="hidden" name="place_latitude" id="safe-latitude">
       <input type="hidden" name="place_longitude" id="safe-longitude">
       <button class="button" id="safe-go" type="submit" disabled>Take me there</button>
     </form>
+    <dialog class="prompt checkin-popup" id="safe-find" aria-labelledby="safe-find-title">
+      <h2 id="safe-find-title">Finding places</h2>
+      <p id="safe-find-note" hidden></p>
+      <button class="button" id="safe-find-share" type="button" hidden>Share my location</button>
+    </dialog>
   </main>
 {% endblock %}
 
@@ -94,15 +81,95 @@
         boxes.forEach(function (box) { box.addEventListener("change", shareLabel); });
         shareLabel();
       }
-      results.querySelectorAll("input[name='safe_choice']").forEach(function (radio) {
-        radio.addEventListener("change", function () {
-          document.getElementById("safe-destination").value = radio.getAttribute("data-name");
-          document.getElementById("safe-label").value = radio.getAttribute("data-name");
-          document.getElementById("safe-latitude").value = radio.getAttribute("data-latitude");
-          document.getElementById("safe-longitude").value = radio.getAttribute("data-longitude");
-          go.disabled = !radio.checked;
+      function bindChoices() {
+        results.querySelectorAll("input[name='safe_choice']").forEach(function (radio) {
+          radio.addEventListener("change", function () {
+            document.getElementById("safe-destination").value = radio.getAttribute("data-name");
+            document.getElementById("safe-label").value = radio.getAttribute("data-name");
+            document.getElementById("safe-latitude").value = radio.getAttribute("data-latitude");
+            document.getElementById("safe-longitude").value = radio.getAttribute("data-longitude");
+            go.disabled = !radio.checked;
+          });
         });
-      });
+      }
+      bindChoices();
+      var where = document.getElementById("safe-where");
+      var token = document.querySelector("[name=csrfmiddlewaretoken]");
+      var root = document.getElementById("safe-nearby");
+      var form = document.getElementById("safe-form");
+      var status = document.getElementById("safe-status");
+      function showWhere(text) {
+        if (where) where.textContent = text;
+      }
+      function searchHere(position) {
+        if (!token || !root || !root.dataset.search) return;
+        var body = new FormData();
+        body.append("csrfmiddlewaretoken", token.value);
+        body.append("latitude", String(position.coords.latitude));
+        body.append("longitude", String(position.coords.longitude));
+        if (position.coords.accuracy != null) body.append("accuracy", String(position.coords.accuracy));
+        fetch(root.dataset.search, {method: "POST", body: body, credentials: "same-origin"})
+          .then(function (response) { return response.json(); })
+          .then(function (data) {
+            if (!data || !data.places || !data.places.length) {
+              if (status) {
+                status.hidden = false;
+                status.textContent = (data && data.error) || "No open places turned up within about 2.5 miles.";
+              }
+              showWhere("Location was shared. No open places turned up near you.");
+              if (window.bywayLocate) window.bywayLocate.closeFinding();
+              return;
+            }
+            results.replaceChildren();
+            data.places.forEach(function (place) {
+              var label = document.createElement("label");
+              label.className = "dropdown-option";
+              var input = document.createElement("input");
+              input.type = "radio";
+              input.name = "safe_choice";
+              input.setAttribute("data-name", place.name);
+              input.setAttribute("data-latitude", place.latitude);
+              input.setAttribute("data-longitude", place.longitude);
+              var text = document.createElement("span");
+              text.appendChild(document.createTextNode(place.name));
+              var detail = document.createElement("small");
+              detail.textContent = place.label;
+              text.appendChild(detail);
+              label.appendChild(input);
+              label.appendChild(text);
+              results.appendChild(label);
+            });
+            go.disabled = true;
+            if (form) form.hidden = false;
+            bindChoices();
+            showWhere("Closer places rank higher. You pick. This is not a crime score or a guarantee. If you are in danger, call 911.");
+            if (status) {
+              status.textContent = data.approximate ? "This location is approximate. Closer places rank higher." : "";
+              status.hidden = !status.textContent;
+            }
+            if (window.bywayLocate) window.bywayLocate.closeFinding();
+          })
+          .catch(function () {
+            if (status) {
+              status.hidden = false;
+              status.textContent = "The place search did not answer. Try again in a moment.";
+            }
+            if (window.bywayLocate) window.bywayLocate.closeFinding();
+          });
+      }
+      function useFix(fix) {
+        if (!fix || !fix.ok) {
+          if (window.bywayLocate) {
+            window.bywayLocate.askInPopup(function (next) { useFix(next); });
+          }
+          return;
+        }
+        if (window.bywayLocate) window.bywayLocate.showFinding();
+        searchHere({coords: {latitude: fix.latitude, longitude: fix.longitude, accuracy: fix.accuracy}});
+      }
+      var stored = window.bywayLocate ? window.bywayLocate.read() : null;
+      if (stored && stored.ok) useFix(stored);
+      else useFix(null);
     })();
   </script>
 {% endblock %}

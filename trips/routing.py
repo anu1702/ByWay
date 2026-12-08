@@ -7,11 +7,6 @@ from urllib.request import Request, urlopen
 
 USER_AGENT = "Byway/1.0 (INFO 490 personal safety app)"
 CAMPUS = (40.1106, -88.2272)
-DEMO_HERE = {
-    "label": "401 W Springfield Ave, Urbana",
-    "latitude": 40.1121759,
-    "longitude": -88.2120219,
-}
 
 PROFILES = {
     "walk": "foot",
@@ -20,6 +15,7 @@ PROFILES = {
     "rideshare": "driving",
     "travel": "driving",
     "transit": "foot",
+    "cycle": "bike",
 }
 
 ALLOWANCE_MILES = {
@@ -27,6 +23,7 @@ ALLOWANCE_MILES = {
     "run": 0.05,
     "date": 0.05,
     "transit": 0.10,
+    "cycle": 0.10,
     "rideshare": 0.20,
     "travel": 0.20,
 }

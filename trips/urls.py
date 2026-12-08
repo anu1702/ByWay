@@ -23,6 +23,11 @@ urlpatterns = [
     path("sessions/<int:session_id>/miss/", views.session_miss, name="session_miss"),
     path("sessions/<int:session_id>/location/", views.session_location, name="session_location"),
     path("sessions/<int:session_id>/safe/", views.session_safe, name="session_safe"),
+    path("sessions/<int:session_id>/end/", views.session_end, name="session_end"),
+    path("sessions/<int:session_id>/unsafe-end/", views.session_unsafe_end, name="session_unsafe_end"),
+    path("sessions/<int:session_id>/recording/", views.session_recording, name="session_recording"),
     path("sessions/group/invite/", views.group_invite, name="group_invite"),
+    path("sessions/group/message/", views.group_message, name="group_message"),
+    path("sessions/group/end/", views.group_end, name="group_end"),
     path("sessions/<slug:mode>/", views.session_mode, name="session_mode"),
 ]

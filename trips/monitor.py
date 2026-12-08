@@ -89,6 +89,68 @@ def decides(chance, monitoring):
     return chance >= threshold, threshold
 
 
+def choose_pattern_history(current, rows):
+    """Prefer earlier trips of the same type to the same place. Fall back to the same type, then any trip."""
+    usable = [row for row in rows if "stop_minutes" in row and "route_deviation_miles" in row]
+    same_place = [
+        row
+        for row in usable
+        if row.get("trip_type") == current.get("trip_type") and _same_place(current, row)
+    ]
+    if len(same_place) >= 2:
+        return same_place
+    same_type = [row for row in usable if row.get("trip_type") == current.get("trip_type")]
+    if len(same_type) >= 2:
+        return same_type
+    return usable
+
+
+def adjust_for_pattern(chance, signals, history):
+    """Lower a familiar trip and raise one that breaks the person's recent pattern. The model is not refit."""
+    if len(history) < 2:
+        return chance, "Two scored trips teach Byway your pattern."
+    usual_stop = _median(row["stop_minutes"] for row in history)
+    usual_deviation = _median(row["route_deviation_miles"] for row in history)
+    stop = float(signals["stop_minutes"])
+    deviation = float(signals["route_deviation_miles"])
+    count = len(history)
+    familiar = stop <= usual_stop + 3 and deviation <= usual_deviation + 0.15
+    unusual = stop >= usual_stop + 8 or deviation >= usual_deviation + 0.35
+    if familiar and not unusual:
+        return chance * 0.55, f"This looks like your usual trips, based on {count} previous trips."
+    if unusual:
+        return min(0.99, chance + 0.20), f"This is farther from your usual trips, based on {count} previous trips."
+    return chance, f"This is close to your recent trips, based on {count} previous trips."
+
+
+def _same_place(current, row):
+    current_name = (current.get("destination") or "").strip().casefold()
+    row_name = (row.get("destination") or "").strip().casefold()
+    if current_name and row_name and current_name == row_name:
+        return True
+    current_point = _point(current)
+    row_point = _point(row)
+    if current_point and row_point:
+        return haversine_miles(current_point, row_point) <= 0.3
+    return False
+
+
+def _point(row):
+    latitude = row.get("destination_latitude")
+    longitude = row.get("destination_longitude")
+    if latitude is None or longitude is None:
+        return None
+    return float(latitude), float(longitude)
+
+
+def _median(values):
+    ordered = sorted(float(value) for value in values)
+    middle = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[middle]
+    return (ordered[middle - 1] + ordered[middle]) / 2
+
+
 def lab_rows():
     rows = []
     for case in SAMPLE_CASES:
@@ -227,6 +289,9 @@ def signals_from_fixes(
                 left_hours = remaining_miles(latest.latitude, latest.longitude, route_points) / speed_mph
                 used_minutes = (latest.recorded_at - route_started_at).total_seconds() / 60
                 eta_slip = max(0.0, used_minutes + left_hours * 60 - route_duration_seconds / 60)
+    elif stop_minutes >= 20:
+        # No route was returned, so lateness would otherwise stay 0 and hide a long stop.
+        eta_slip = stop_minutes
     return {
         "route_deviation_miles": deviation,
         "stop_minutes": stop_minutes,

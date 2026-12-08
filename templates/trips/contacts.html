@@ -34,7 +34,7 @@
             <span>
               <strong>{{ contact.name }}</strong>
               <small>{{ contact.phone }}</small>
-              <small>{% if contact.custom_rules %}Custom rules{% else %}Common rules{% endif %}</small>
+              <small>{% if contact.id == preferred_id %}Preferred · {% endif %}{% if contact.custom_rules %}Custom rules{% else %}Common rules{% endif %}</small>
             </span>
             <span class="row-actions">
               <a class="edit-link" href="{% url 'contact_edit' contact.id %}">Edit</a>

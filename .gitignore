@@ -8,3 +8,6 @@ db.sqlite3
 .env
 .DS_Store
 staticfiles/
+recordings/
+mobile/node_modules/
+mobile/.expo/

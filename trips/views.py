@@ -1,5 +1,7 @@
 from datetime import timedelta
+from pathlib import Path
 
+from django.conf import settings
 from django.contrib.auth.decorators import login_required
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -8,6 +10,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 
 from accounts.models import UserProfile
+from trips.explain import explain_score
 from trips.models import (
     CheckIn,
     Contact,
@@ -16,12 +19,20 @@ from trips.models import (
     LocationFix,
     SafetySession,
     SessionContact,
+    TripAudio,
     TripScore,
 )
-from trips.monitor import decides, lab_rows, probability, signals_from_fixes, MODEL_NAME
+from trips.monitor import (
+    MODEL_NAME,
+    adjust_for_pattern,
+    choose_pattern_history,
+    decides,
+    lab_rows,
+    probability,
+    signals_from_fixes,
+)
 from trips.routing import (
     CAMPUS,
-    DEMO_HERE,
     ensure_destination,
     ensure_route,
     route_summary,
@@ -32,10 +43,12 @@ from trips.routing import (
 )
 from trips.safe_places import nearby_open_places
 
+TRIP_CHOICES = ("walk", "cycle", "transit", "rideshare")
 TRIP_LABELS = {
     "walk": "Walk",
-    "rideshare": "Rideshare",
+    "cycle": "Cycle",
     "transit": "Transit",
+    "rideshare": "Rideshare",
     "run": "Run",
     "date": "Date",
     "travel": "Travel",
@@ -118,21 +131,16 @@ PREVIEW_MODES = [
     ("incident", "Incident"),
 ]
 
-# People who appear on the sample outing. Invites stay in the app.
-OUTING_PEOPLE = (
-    {"name": "Priya", "detail": "Heading to the outing", "avatar": "avatar-2"},
-    {"name": "Lena", "detail": "Heading to the outing", "avatar": "avatar-3"},
-    {"name": "Camille", "detail": "Heading to the outing", "avatar": "avatar-4"},
+# Ready spots for an outing. The invite page does not list these.
+# Opening the outing assigns one spot to the host and each invited person.
+GROUP_SPOTS = (
+    {"name": "Illini Union", "latitude": 40.109392, "longitude": -88.227221},
+    {"name": "Main Library", "latitude": 40.1038, "longitude": -88.2284},
+    {"name": "Grainger Library", "latitude": 40.112474, "longitude": -88.22686},
 )
 GROUP_INVITE_KEY = "group_invites"
-
-# Sample outing around The Red Lion. Distances match the group list.
-GROUP_PINS = [
-    {"name": "You", "latitude": 40.109949, "longitude": -88.235644, "color": "#ff8a6a", "direction": "left", "offset": [-12, 0]},
-    {"name": "Priya", "latitude": 40.111108, "longitude": -88.234506, "color": "#e7b3a4", "direction": "right", "offset": [12, 0]},
-    {"name": "Lena", "latitude": 40.107050, "longitude": -88.235644, "color": "#c4a3b8", "direction": "bottom", "offset": [0, 10]},
-    {"name": "Camille", "latitude": 40.114442, "longitude": -88.240382, "color": "#8d5a6e", "direction": "top", "offset": [0, -10]},
-]
+GROUP_MESSAGE_KEY = "group_messages"
+GROUP_PLACE_KEY = "group_place"
 
 
 def _kept_query(request):
@@ -153,7 +161,7 @@ def _places(place_filter):
 
 def preview_context(request, mode):
     trip = request.GET.get("trip_type", "walk")
-    if trip not in TRIP_LABELS:
+    if trip not in TRIP_CHOICES:
         trip = "walk"
     monitoring = request.GET.get("monitoring", "balanced")
     if monitoring not in MONITOR_NOTES:
@@ -194,7 +202,6 @@ def preview_context(request, mode):
         "notice": request.GET.get("notice", ""),
         "tab": tab,
         "filter": place_filter,
-        "group_pins": GROUP_PINS,
         "filter_choices": (
             ("all", "All"),
             ("open", "Open now"),
@@ -240,27 +247,79 @@ def _miss_checkin(session, checkin):
         _open_checkin(session)
 
 
+def _preferred_contact(user):
+    if user is None:
+        return None
+    return Contact.objects.filter(user=user).order_by("id").first()
+
+
+def _rule_source(session, contact):
+    if contact.custom_rules:
+        return contact
+    if session.user_id:
+        return EscalationSettings.load(session.user)
+    return contact
+
+
+def _where(session, empty="not available"):
+    if session.latitude is None or session.longitude is None:
+        return empty
+    return f"{session.latitude:.5f}, {session.longitude:.5f}"
+
+
+def _share_message(session):
+    return (
+        f"Byway: location sharing started on the way to {session.destination}. "
+        f"Live location: {_where(session, 'not available yet')}."
+    )
+
+
+def _start_location_share(session):
+    """A somewhere-safe trip shares with the preferred contact as soon as it starts."""
+    preferred = _preferred_contact(session.user) if session.user_id else None
+    for member in session.members.select_related("contact"):
+        contact = member.contact
+        source = _rule_source(session, contact)
+        share = source.share_location or (preferred is not None and contact.id == preferred.id)
+        if not share:
+            continue
+        ContactPing.objects.create(
+            session=session,
+            contact=contact,
+            shared_location=True,
+            sent_alert=False,
+            message=_share_message(session),
+        )
+
+
+def _refresh_shared_location(session):
+    if not session.safe_trip:
+        return
+    session.pings.filter(shared_location=True, sent_alert=False).update(message=_share_message(session))
+
+
 def _escalate(session):
     if session.escalated:
         return
     session.escalated = True
-    session.save(update_fields=["escalated"])
-    settings = EscalationSettings.load(session.user) if session.user_id else None
-    if session.latitude is not None and session.longitude is not None:
-        where = f"{session.latitude:.5f}, {session.longitude:.5f}"
-    else:
-        where = "not available"
+    update_fields = ["escalated"]
+    if session.safe_trip:
+        session.recording = True
+        session.unsafe_active = True
+        session.recording_started_at = timezone.now()
+        update_fields.extend(["recording", "unsafe_active", "recording_started_at"])
+    session.save(update_fields=update_fields)
+    preferred = _preferred_contact(session.user) if session.safe_trip and session.user_id else None
+    where = _where(session)
     for member in session.members.select_related("contact"):
         contact = member.contact
-        if contact.custom_rules:
-            source = contact
-        elif settings is not None:
-            source = settings
-        else:
-            source = contact
-        if not source.share_location and not source.send_alert:
+        source = _rule_source(session, contact)
+        forced = preferred is not None and contact.id == preferred.id
+        if not forced and not source.share_location and not source.send_alert:
             continue
-        location_text = where if source.share_location else "not shared"
+        share = source.share_location or forced
+        alert = source.send_alert or forced
+        location_text = where if share else "not shared"
         message = (
             f"Byway: two check-ins were missed on the way to {session.destination}. "
             f"Live location: {location_text}."
@@ -268,8 +327,8 @@ def _escalate(session):
         ContactPing.objects.create(
             session=session,
             contact=contact,
-            shared_location=source.share_location,
-            sent_alert=source.send_alert,
+            shared_location=share,
+            sent_alert=alert,
             message=message,
         )
 
@@ -334,22 +393,17 @@ def _chosen_place(request, destination):
 @login_required
 @require_http_methods(["GET"])
 def safe_nearby(request):
-    monitoring = UserProfile.load(request.user).monitoring
-    if monitoring not in MONITOR_NOTES:
-        monitoring = "balanced"
-    found = nearby_open_places(DEMO_HERE["latitude"], DEMO_HERE["longitude"], timezone.localtime())
     return_session = request.GET.get("return_session", "")
     if not return_session.isdigit():
         return_session = ""
+    contacts = Contact.objects.filter(user=request.user)
+    preferred = _preferred_contact(request.user)
     return render(
         request,
         "trips/safe_nearby.html",
         {
-            "contacts": Contact.objects.filter(user=request.user),
-            "monitoring": monitoring,
-            "demo_here": DEMO_HERE,
-            "places": found["places"],
-            "fallback": found["fallback"],
+            "contacts": contacts,
+            "preferred_id": preferred.id if preferred else None,
             "return_session": return_session,
         },
     )
@@ -429,23 +483,32 @@ def place_search(request):
 @require_http_methods(["POST"])
 def session_begin(request):
     trip = request.POST.get("trip_type", "walk")
-    if trip not in TRIP_LABELS:
+    if trip not in TRIP_CHOICES:
         trip = "walk"
-    monitoring = request.POST.get("monitoring", "balanced")
-    if monitoring not in MONITOR_NOTES:
-        monitoring = "balanced"
+    if request.POST.get("safe_trip") == "1":
+        monitoring = "cautious"
+    else:
+        monitoring = request.POST.get("monitoring", "balanced")
+        if monitoring not in MONITOR_NOTES:
+            monitoring = "balanced"
+    safe_trip = request.POST.get("safe_trip") == "1"
     safe = _safe_place(request.POST.get("safe_place", ""))
     if safe:
         destination = safe["name"]
         chosen = (safe["latitude"], safe["longitude"])
     else:
-        destination = (request.POST.get("destination") or "Main Library").strip()[:120] or "Main Library"
+        destination = (request.POST.get("destination") or "").strip()[:120]
+        if not destination:
+            context = preview_context(request, "start")
+            context["error"] = "Add a destination."
+            return render(request, "trips/session_start.html", context)
         chosen = _chosen_place(request, destination)
     session = SafetySession.objects.create(
         user=request.user,
         trip_type=trip,
         destination=destination,
         monitoring=monitoring,
+        safe_trip=safe_trip,
         destination_latitude=chosen[0] if chosen else None,
         destination_longitude=chosen[1] if chosen else None,
     )
@@ -453,18 +516,36 @@ def session_begin(request):
     for value in request.POST.getlist("share_with"):
         if value.isdigit():
             selected.append(int(value))
+    if safe_trip:
+        preferred = _preferred_contact(request.user)
+        if preferred is not None and preferred.id not in selected:
+            selected.append(preferred.id)
     for contact in Contact.objects.filter(user=request.user, id__in=selected):
         SessionContact.objects.create(session=session, contact=contact)
+    if safe_trip:
+        _start_location_share(session)
     return redirect("session_live", session.id)
 
 
 @login_required
 @require_http_methods(["GET"])
 def session_live(request, session_id):
-    session = _session_or_404(session_id, request.user)
-    _refresh_checkins(session)
-    ensure_destination(session)
-    checkin = session.open_checkin()
+    session = _owned_session(session_id, request.user)
+    if session.status == "active":
+        _refresh_checkins(session)
+        session.refresh_from_db()
+        if session.unsafe_active:
+            return redirect(f"{reverse('session_mode', args=['unsafe'])}?return_session={session.id}")
+        ensure_destination(session)
+        checkin = session.open_checkin()
+    else:
+        checkin = None
+    share_names = ", ".join(
+        session.pings.filter(shared_location=True, sent_alert=False)
+        .select_related("contact")
+        .order_by("id")
+        .values_list("contact__name", flat=True)
+    )
     center = (
         [session.destination_latitude, session.destination_longitude]
         if session.destination_latitude is not None
@@ -492,8 +573,9 @@ def session_live(request, session_id):
             "route_summary": route_summary(session),
             "map_center": center,
             "destination_point": center if session.destination_latitude is not None else None,
-            "demo_here": DEMO_HERE,
             "page_title": _live_title(session, checkin),
+            "pattern_note": _pattern_note(session),
+            "share_names": share_names,
         },
     )
 
@@ -502,7 +584,52 @@ def _trip_signals(session):
     return signals_from_fixes(session.fixes.all(), **scoring_route(session))
 
 
-def _save_score(session, signals):
+def _pattern_history(session):
+    if session.user_id is None:
+        return []
+    past = (
+        SafetySession.objects.filter(user_id=session.user_id, scores__isnull=False)
+        .exclude(pk=session.pk)
+        .distinct()
+        .prefetch_related("scores")
+    )
+    rows = []
+    for other in past:
+        scores = list(other.scores.all())
+        if not scores:
+            continue
+        score = scores[0]
+        rows.append(
+            {
+                "trip_type": other.trip_type,
+                "destination": other.destination,
+                "destination_latitude": other.destination_latitude,
+                "destination_longitude": other.destination_longitude,
+                "stop_minutes": score.stop_minutes,
+                "route_deviation_miles": score.route_deviation_miles,
+            }
+        )
+    return choose_pattern_history(
+        {
+            "trip_type": session.trip_type,
+            "destination": session.destination,
+            "destination_latitude": session.destination_latitude,
+            "destination_longitude": session.destination_longitude,
+        },
+        rows,
+    )
+
+
+def _pattern_note(session):
+    latest = session.scores.first()
+    if latest and latest.pattern_note:
+        return latest.pattern_note
+    if len(_pattern_history(session)) >= 2:
+        return "Your previous trips will shape the next score."
+    return "Two scored trips teach Byway your pattern."
+
+
+def _adjusted_chance(session, signals):
     features = [
         signals["route_deviation_miles"],
         signals["stop_minutes"],
@@ -510,6 +637,11 @@ def _save_score(session, signals):
         signals["movement_mph"],
     ]
     chance = probability(features)
+    return adjust_for_pattern(chance, signals, _pattern_history(session))
+
+
+def _save_score(session, signals):
+    chance, note = _adjusted_chance(session, signals)
     anomaly, threshold = decides(chance, session.monitoring)
     TripScore.objects.create(
         session=session,
@@ -522,12 +654,16 @@ def _save_score(session, signals):
         movement_mph=signals["movement_mph"],
         route_ready=signals["route_ready"],
         model_name=MODEL_NAME,
+        pattern_note=note,
+        explanation=explain_score(signals, chance, session.destination),
     )
     opened = bool(anomaly and _open_checkin(session))
     return chance, opened
 
 
 def _live_title(session, checkin):
+    if session.status != "active":
+        return "Session ended"
     if checkin:
         return "Check-in"
     if session.marked_safe:
@@ -564,14 +700,8 @@ def session_score_api(request, session_id):
             {"ok": False, "error": "At least two location updates are required."},
             status=400,
         )
-    features = [
-        signals["route_deviation_miles"],
-        signals["stop_minutes"],
-        signals["eta_slip_minutes"],
-        signals["movement_mph"],
-    ]
     try:
-        chance = probability(features)
+        chance, note = _adjusted_chance(session, signals)
     except ValueError:
         return JsonResponse({"ok": False, "error": "The signals could not be scored."}, status=400)
     anomaly, threshold = decides(chance, session.monitoring)
@@ -583,6 +713,8 @@ def session_score_api(request, session_id):
             "threshold": threshold,
             "monitoring": session.monitoring,
             "decision": "check-in" if anomaly else "on-track",
+            "pattern": note,
+            "explanation": explain_score(signals, chance, session.destination),
             "route_ready": signals["route_ready"],
             "signals": {
                 "route_deviation_miles": round(signals["route_deviation_miles"], 3),
@@ -628,6 +760,7 @@ def session_export(request, session_id):
                 "probability": item.probability,
                 "threshold": item.threshold,
                 "decision": item.decision,
+                "pattern": item.pattern_note,
                 "model": item.model_name,
                 "created_at": item.created_at.isoformat(),
             }
@@ -670,6 +803,9 @@ def session_demo_checkin(request, session_id):
 @require_http_methods(["POST"])
 def session_answer(request, session_id):
     session = _session_or_404(session_id, request.user)
+    nxt = request.POST.get("next", "")
+    if nxt == "places" and session.safe_trip:
+        return redirect("session_live", session.id)
     checkin = session.open_checkin()
     if checkin:
         checkin.answered = True
@@ -677,7 +813,6 @@ def session_answer(request, session_id):
         checkin.save()
         session.missed_checkins = 0
         session.save(update_fields=["missed_checkins"])
-    nxt = request.POST.get("next", "")
     if nxt == "places":
         return redirect(f"{reverse('safe_nearby')}?return_session={session.id}")
     if nxt == "unsafe":
@@ -698,6 +833,9 @@ def session_miss(request, session_id):
     opened = session.open_checkin()
     if was_demo and opened:
         _remember_demo_checkin(request, opened)
+    session.refresh_from_db()
+    if session.unsafe_active:
+        return redirect(f"{reverse('session_mode', args=['unsafe'])}?return_session={session.id}")
     target = redirect("session_live", session.id)
     if session.open_checkin():
         target["Location"] += "?notify=1"
@@ -720,6 +858,7 @@ def session_location(request, session_id):
     session.latitude = latitude
     session.longitude = longitude
     session.save(update_fields=["latitude", "longitude"])
+    _refresh_shared_location(session)
     LocationFix.objects.create(
         session=session,
         latitude=latitude,
@@ -738,17 +877,26 @@ def session_location(request, session_id):
                 _chance, opened = _save_score(session, signals)
             except ValueError:
                 opened = False
-    return JsonResponse(
-        {
-            "ok": True,
-            "ignored": False,
-            "route": stored_route(session),
-            "steps": stored_steps(session),
-            "summary": route_summary(session),
-            "checkin": opened,
-            "route_ready": bool(session.route_points),
+    latest = session.scores.first()
+    payload = {
+        "ok": True,
+        "ignored": False,
+        "route": stored_route(session),
+        "steps": stored_steps(session),
+        "summary": route_summary(session),
+        "checkin": opened,
+        "route_ready": bool(session.route_points),
+    }
+    if latest is not None:
+        payload["score"] = {
+            "probability": round(latest.probability, 2),
+            "deviation_miles": round(latest.route_deviation_miles, 2),
+            "stop_minutes": round(latest.stop_minutes),
+            "eta_slip_minutes": round(latest.eta_slip_minutes),
+            "decision": "check-in" if latest.anomaly else "on-track",
+            "pattern": latest.pattern_note,
         }
-    )
+    return JsonResponse(payload)
 
 
 @login_required
@@ -760,86 +908,254 @@ def session_safe(request, session_id):
     return redirect("session_live", session.id)
 
 
-def _invited_names(request):
+@login_required
+@require_http_methods(["POST"])
+def session_end(request, session_id):
+    session = _session_or_404(session_id, request.user)
+    session.status = "ended"
+    session.recording = False
+    session.unsafe_active = False
+    session.save(update_fields=["status", "recording", "unsafe_active"])
+    return redirect("home")
+
+
+@login_required
+@require_http_methods(["POST"])
+def session_unsafe_end(request, session_id):
+    session = _session_or_404(session_id, request.user)
+    session.recording = False
+    session.unsafe_active = False
+    session.save(update_fields=["recording", "unsafe_active"])
+    return redirect("session_live", session.id)
+
+
+@login_required
+@require_http_methods(["POST"])
+def session_recording(request, session_id):
+    session = _session_or_404(session_id, request.user)
+    if not session.safe_trip or not session.recording:
+        return JsonResponse({"ok": False}, status=409)
+    upload = request.FILES.get("audio")
+    if upload is None or upload.size == 0 or upload.size > 2_000_000:
+        return JsonResponse({"ok": False, "error": "That recording could not be saved."}, status=400)
+    folder = Path(settings.BASE_DIR) / "recordings" / str(session.id)
+    folder.mkdir(parents=True, exist_ok=True)
+    stored_name = f"{session.id}/{timezone.now().strftime('%H%M%S%f')}.webm"
+    path = Path(settings.BASE_DIR) / "recordings" / stored_name
+    with path.open("wb") as handle:
+        for chunk in upload.chunks():
+            handle.write(chunk)
+    TripAudio.objects.create(session=session, stored_name=stored_name)
+    return JsonResponse({"ok": True})
+
+
+def _invited(request):
     stored = request.session.get(GROUP_INVITE_KEY, [])
     if not isinstance(stored, list):
         return []
-    names = []
-    for name in stored:
-        if isinstance(name, str) and name.strip():
-            names.append(name.strip())
-    return names
+    people = []
+    for item in stored:
+        if isinstance(item, str) and item.strip():
+            people.append({"name": item.strip(), "phone": "", "contact_id": None})
+        elif isinstance(item, dict):
+            name = item.get("name")
+            phone = item.get("phone") if isinstance(item.get("phone"), str) else ""
+            contact_id = item.get("contact_id")
+            if isinstance(name, str) and name.strip():
+                people.append(
+                    {
+                        "name": name.strip(),
+                        "phone": phone.strip(),
+                        "contact_id": contact_id if isinstance(contact_id, int) else None,
+                    }
+                )
+    return people
+
+
+def _invited_names(request):
+    return [person["name"] for person in _invited(request)]
 
 
 def _group_people(user, invited):
-    people = [dict(person) for person in OUTING_PEOPLE]
-    seen = {person["name"].casefold() for person in people}
-    for contact in Contact.objects.filter(user=user):
-        key = contact.name.casefold()
-        if key in seen:
-            continue
-        people.append({"name": contact.name, "detail": "Saved contact", "avatar": ""})
-        seen.add(key)
-    invited_keys = {name.casefold() for name in invited}
-    for person in people:
-        person["invited"] = person["name"].casefold() in invited_keys
-        person["initial"] = person["name"][:1].upper()
-    extras = []
-    for name in invited:
-        if name.casefold() in seen:
-            continue
-        extras.append(
+    people = []
+    for contact in Contact.objects.filter(user=user).order_by("name", "id"):
+        matched = any(
+            item["contact_id"] == contact.id
+            or (item["contact_id"] is None and item["name"].casefold() == contact.name.casefold())
+            for item in invited
+        )
+        people.append(
             {
-                "name": name,
-                "detail": "Invited by name",
+                "id": contact.id,
+                "name": contact.name,
+                "detail": contact.phone,
                 "avatar": "",
-                "invited": True,
-                "initial": name[:1].upper(),
+                "invited": matched,
+                "initial": contact.name[:1].upper(),
             }
         )
-        seen.add(name.casefold())
-    return people + extras
+    return people
 
 
-def _remember_invite(request, name):
-    invited = _invited_names(request)
-    if name.casefold() not in {item.casefold() for item in invited}:
-        invited.append(name)
-        request.session[GROUP_INVITE_KEY] = invited
-        request.session.modified = True
+def _added_people(user, invited):
+    contact_ids = set(Contact.objects.filter(user=user).values_list("id", flat=True))
+    contact_names = {name.casefold() for name in Contact.objects.filter(user=user).values_list("name", flat=True)}
+    added = []
+    for person in invited:
+        if person["contact_id"] in contact_ids:
+            continue
+        if person["contact_id"] is None and person["name"].casefold() in contact_names:
+            continue
+        added.append(
+            {
+                "name": person["name"],
+                "detail": person["phone"],
+                "initial": person["name"][:1].upper(),
+            }
+        )
+    return added
+
+
+def _group_assignment(invited):
+    """Place the host, then each invited person, at the next ready spot."""
+    roster = [{"name": "You", "initial": "Y"}]
+    for person in invited:
+        roster.append({"name": person["name"], "initial": person["name"][:1].upper()})
+    colors = ("#ff8a6a", "#7eb6ff", "#9d8cff")
+    directions = ("top", "right", "left")
+    offsets = ([0, -10], [12, 0], [-12, 0])
+    members = []
+    pins = []
+    for index, person in enumerate(roster):
+        spot = GROUP_SPOTS[index % len(GROUP_SPOTS)]
+        members.append(
+            {
+                "name": person["name"],
+                "detail": spot["name"],
+                "avatar": "",
+                "initial": person["initial"],
+                "status": "",
+            }
+        )
+        pins.append(
+            {
+                "name": person["name"],
+                "latitude": spot["latitude"],
+                "longitude": spot["longitude"],
+                "color": colors[index % len(colors)],
+                "direction": directions[index % len(directions)],
+                "offset": offsets[index % len(offsets)],
+            }
+        )
+    return members, pins
+
+
+def _joined_names(names):
+    if len(names) == 1:
+        return names[0]
+    if len(names) == 2:
+        return f"{names[0]} and {names[1]}"
+    return f"{', '.join(names[:-1])}, and {names[-1]}"
+
+
+def _group_messages(request):
+    stored = request.session.get(GROUP_MESSAGE_KEY, [])
+    if not isinstance(stored, list):
+        return []
+    notes = []
+    for item in stored:
+        if not isinstance(item, dict):
+            continue
+        text = item.get("text")
+        names = item.get("names")
+        stamp = item.get("at")
+        if not isinstance(text, str) or not text.strip():
+            continue
+        if not isinstance(names, list):
+            continue
+        clean = [name.strip() for name in names if isinstance(name, str) and name.strip()]
+        if not clean:
+            continue
+        notes.append(
+            {
+                "text": text.strip(),
+                "who": _joined_names(clean),
+                "at": stamp if isinstance(stamp, str) else "",
+            }
+        )
+    return notes
+
+
+def _remember_invite(request, name, phone, contact_id=None):
+    invited = _invited(request)
+    keys = {item["name"].casefold() for item in invited}
+    if contact_id is not None and any(item["contact_id"] == contact_id for item in invited):
+        return invited
+    if name.casefold() in keys:
+        return invited
+    invited.append({"name": name, "phone": phone, "contact_id": contact_id})
+    request.session[GROUP_INVITE_KEY] = invited
+    request.session.modified = True
     return invited
+
+
+def _outing_ready(request):
+    return bool(_invited(request))
 
 
 @login_required
 @require_http_methods(["GET", "POST"])
 def group_invite(request):
-    invited = _invited_names(request)
     error = ""
-    saved = False
+    notice = ""
     if request.method == "POST":
-        raw = request.POST.get("name", "").strip()
-        people = _group_people(request.user, invited)
-        known = {person["name"].casefold(): person["name"] for person in people}
-        if raw.casefold() in known:
-            _remember_invite(request, known[raw.casefold()])
-            saved = True
-        elif any(character.isdigit() for character in raw):
-            error = "Use a name. Byway does not text a phone number."
-        elif 2 <= len(raw) <= 80:
-            _remember_invite(request, raw)
-            saved = True
-        else:
-            error = "Enter a name to invite."
-        if saved:
-            request.session["group_invite_saved"] = True
+        contact_raw = (request.POST.get("contact_id") or "").strip()
+        posted_name = "name" in request.POST or "phone" in request.POST
+        saved = False
+        if contact_raw:
+            if not contact_raw.isdigit():
+                error = "That contact is not on your list."
+            else:
+                contact = Contact.objects.filter(user=request.user, id=int(contact_raw)).first()
+                if contact is None:
+                    error = "That contact is not on your list."
+                else:
+                    _remember_invite(request, contact.name, contact.phone, contact.id)
+                    saved = True
+                    notice = "invite"
+        elif posted_name:
+            name = request.POST.get("name", "").strip()
+            phone = request.POST.get("phone", "").strip()
+            digits = "".join(character for character in phone if character.isdigit())
+            if not name or not phone:
+                error = "Add a name and a phone number."
+            elif any(character.isdigit() for character in name) or not (2 <= len(name) <= 80):
+                error = "Use a name in the name field."
+            elif len(phone) > 32 or len(digits) < 7:
+                error = "Enter a phone number with at least 7 digits."
+            else:
+                _remember_invite(request, name, phone)
+                saved = True
+                notice = "invite"
+        if saved and not error:
+            request.session["group_notice"] = notice
             return redirect("group_invite")
     else:
-        saved = bool(request.session.pop("group_invite_saved", False))
-    people = _group_people(request.user, _invited_names(request))
+        notice = request.session.pop("group_notice", "")
+        request.session.pop(GROUP_PLACE_KEY, None)
+    invited = _invited(request)
+    people = _group_people(request.user, invited)
     return render(
         request,
         "trips/session_group_invite.html",
-        {"people": people, "error": error, "saved": saved},
+        {
+            "people": people,
+            "added": _added_people(request.user, invited),
+            "error": error,
+            "notice": notice,
+            "ready": _outing_ready(request),
+            "hold": "Invite someone to open the outing. It starts only for the people you invite.",
+        },
     )
 
 
@@ -850,9 +1166,73 @@ def session_mode(request, mode):
         template, title = MODES[mode]
     except KeyError as error:
         raise Http404 from error
+    if mode == "group" and not _outing_ready(request):
+        return redirect("group_invite")
     context = preview_context(request, mode)
     context["page_title"] = title
+    if mode == "group":
+        members, pins = _group_assignment(_invited(request))
+        context["group_members"] = members
+        context["group_pins"] = pins
+        context["group_place"] = "Group outing"
+        count = len(members)
+        context["group_count"] = "1 member" if count == 1 else f"{count} members"
+        context["group_messages"] = _group_messages(request)
+        context["group_message_error"] = request.session.pop("group_message_error", "")
+    if mode == "unsafe":
+        raw = request.GET.get("return_session", "")
+        if raw.isdigit():
+            recording_session = SafetySession.objects.filter(
+                pk=int(raw),
+                user=request.user,
+                safe_trip=True,
+                unsafe_active=True,
+                status="active",
+            ).first()
+            if recording_session is not None:
+                names = [
+                    member.contact.name
+                    for member in recording_session.members.select_related("contact").order_by("contact_id")
+                ]
+                context["share_with"] = ", ".join(names) or "no one"
+                context["recording_session"] = recording_session
     return render(request, template, context)
+
+
+@login_required
+@require_http_methods(["POST"])
+def group_message(request):
+    invited = _invited_names(request)
+    if not invited:
+        return redirect("group_invite")
+    text = request.POST.get("message", "").strip()
+    if not text:
+        request.session["group_message_error"] = "Write a message first."
+        return redirect("session_mode", mode="group")
+    if len(text) > 280:
+        request.session["group_message_error"] = "Keep the message under 280 characters."
+        return redirect("session_mode", mode="group")
+    stored = request.session.get(GROUP_MESSAGE_KEY, [])
+    if not isinstance(stored, list):
+        stored = []
+    stamp = timezone.localtime().strftime("%I:%M %p").lstrip("0")
+    stored.append({"text": text, "names": list(invited), "at": stamp})
+    request.session[GROUP_MESSAGE_KEY] = stored[-20:]
+    request.session.modified = True
+    return redirect("session_mode", mode="group")
+
+
+@login_required
+@require_http_methods(["POST"])
+def group_end(request):
+    request.session.pop(GROUP_INVITE_KEY, None)
+    request.session.pop(GROUP_MESSAGE_KEY, None)
+    request.session.pop(GROUP_PLACE_KEY, None)
+    request.session.pop("group_invite_saved", None)
+    request.session.pop("group_notice", None)
+    request.session.pop("group_message_error", None)
+    request.session.modified = True
+    return redirect("home")
 
 
 @login_required
@@ -881,6 +1261,7 @@ def contacts(request):
         "trips/contacts.html",
         {
             "contacts": Contact.objects.filter(user=request.user),
+            "preferred_id": getattr(_preferred_contact(request.user), "id", None),
             "error": error,
             "draft_name": name if error else "",
             "draft_phone": phone if error else "",

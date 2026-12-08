@@ -14,41 +14,55 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5 8 12l6.5 6.5 1.4-1.4L10.8 12l5.1-5.1-1.4-1.4Z"/></svg>
       </a>
       <div>
-        <h1>Girls Night Out</h1>
-        <p class="trip-sub">4 members · Active</p>
+        <h1>{{ group_place }}</h1>
+        <p class="trip-sub">{{ group_count }} · Active</p>
       </div>
     </header>
     <div id="group-map" class="map map-live" role="img" aria-label="Map of the group"></div>
     {{ group_pins|json_script:"group-pins" }}
-    <p class="fine">Sample pins for this outing. Nothing is shared.</p>
-    {% if notice == "message" %}
-      <p class="banner">Sample message. The group was not contacted.</p>
-    {% elif notice == "link" %}
+    <p class="fine">Each person is placed at a ready spot. These are not live locations. A phone text is not sent.</p>
+    {% if notice == "link" %}
       <p class="banner">Sample live link. Nothing was shared.</p>
     {% endif %}
+    {% if group_message_error %}
+      <p class="banner">{{ group_message_error }}</p>
+    {% endif %}
     <ul class="member-list">
-      <li>
-        <span class="avatar" aria-hidden="true">Y</span>
-        <span><strong>You</strong><small>The Red Lion</small></span>
-        <em>Now</em>
-      </li>
-      <li>
-        <span class="avatar avatar-2" aria-hidden="true">P</span>
-        <span><strong>Priya</strong><small>0.1 mi away · 1 min ago</small></span>
-      </li>
-      <li>
-        <span class="avatar avatar-3" aria-hidden="true">L</span>
-        <span><strong>Lena</strong><small>0.2 mi away · Now</small></span>
-      </li>
-      <li>
-        <span class="avatar avatar-4" aria-hidden="true">C</span>
-        <span><strong>Camille</strong><small>0.4 mi away · Moving</small></span>
-      </li>
+      {% for person in group_members %}
+        <li>
+          <span class="avatar {{ person.avatar }}" aria-hidden="true">{{ person.initial }}</span>
+          <span><strong>{{ person.name }}</strong><small>{{ person.detail }}</small></span>
+          {% if person.status %}<em>{{ person.status }}</em>{% endif %}
+        </li>
+      {% endfor %}
     </ul>
+    {% if group_messages %}
+      <ul class="group-thread">
+        {% for note in group_messages %}
+          <li>
+            <strong>You</strong>
+            <small>For {{ note.who }} · {{ note.at }}</small>
+            <p>{{ note.text }}</p>
+          </li>
+        {% endfor %}
+      </ul>
+    {% endif %}
+    <form class="session-form group-message" method="post" action="{% url 'group_message' %}">
+      {% csrf_token %}
+      <label class="field">Message the group
+        <textarea name="message" maxlength="280" rows="2" placeholder="On my way" required></textarea>
+      </label>
+      <p class="fine">This stays in Byway for the people you invited. A phone text is not sent.</p>
+      <button class="button button-ghost" type="submit">Send message</button>
+    </form>
     <div class="action-row">
-      <a class="button button-ghost" href="{% url 'session_mode' 'group' %}?{% if preview_query %}{{ preview_query }}&{% endif %}notice=message">Message Group</a>
       <a class="button" href="{% url 'session_mode' 'group' %}?{% if preview_query %}{{ preview_query }}&{% endif %}notice=link">Share Live Link</a>
     </div>
+    <form class="session-end" method="post" action="{% url 'group_end' %}">
+      {% csrf_token %}
+      <button class="button button-end" type="submit">End session</button>
+    </form>
+    <p class="fine">The outing stops for the people you invited. A phone text is not sent.</p>
   </main>
 {% endblock %}
 
@@ -68,7 +82,8 @@
       var map = L.map(node, {zoomControl: true, fadeAnimation: false});
       L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
         attribution: "&copy; OpenStreetMap",
-        maxZoom: 19
+        maxZoom: 19,
+        referrerPolicy: "strict-origin-when-cross-origin"
       }).addTo(map);
       var points = [];
       pins.forEach(function (pin) {
@@ -82,7 +97,8 @@
           fillOpacity: 1
         }).bindTooltip(pin.name, {permanent: true, direction: pin.direction, offset: pin.offset}).addTo(map);
       });
-      map.fitBounds(points, {padding: [28, 28]});
+      if (points.length === 1) map.setView(points[0], 16);
+      else map.fitBounds(points, {padding: [28, 28]});
     })();
   </script>
 {% endblock %}

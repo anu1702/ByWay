@@ -11,18 +11,84 @@
       <h1>Unsafe Mode Active</h1>
       <p>Call 911 opens your phone. Byway does not dial it for you.</p>
     </header>
-    <div class="pulse" aria-hidden="true">
-      <span>00:02:14</span>
-    </div>
-    <p class="timer-label">Sample timer</p>
+    {% if recording_session %}
+      <div class="pulse" aria-hidden="true">
+        <span id="record-clock" data-start="{{ recording_session.recording_started_at|date:'c' }}">0:00</span>
+      </div>
+      <p class="timer-label">Recording</p>
+    {% else %}
+      <div class="pulse" aria-hidden="true">
+        <span>00:02:14</span>
+      </div>
+      <p class="timer-label">Sample timer</p>
+    {% endif %}
     <ul class="unsafe-list">
       <li>Live location shared with {{ share_with }}</li>
-      <li>Audio recording in progress</li>
+      <li id="record-state">{% if recording_session %}Starting audio recording{% else %}Audio recording in progress{% endif %}</li>
       <li>High-sensitivity monitoring</li>
     </ul>
+    {% if recording_session %}
+      <p class="fine">Saved in Byway for {{ share_with }}. A phone text is not sent yet.</p>
+    {% endif %}
     <div class="unsafe-actions">
       <a class="button call-911-solid" href="tel:911">Call 911</a>
-      <a class="button button-end" href="{% if request.GET.return_session %}{% url 'session_live' request.GET.return_session %}{% elif request.GET.sos %}{% url 'home' %}{% else %}{% url 'session_mode' 'active' %}{% if preview_query %}?{{ preview_query }}{% endif %}{% endif %}">End Unsafe Mode</a>
+      {% if recording_session %}
+        <form method="post" action="{% url 'session_unsafe_end' recording_session.id %}">
+          {% csrf_token %}
+          <button class="button button-end" type="submit">End Unsafe Mode</button>
+        </form>
+      {% else %}
+        <a class="button button-end" href="{% if request.GET.return_session %}{% url 'session_live' request.GET.return_session %}{% elif request.GET.sos %}{% url 'home' %}{% else %}{% url 'session_mode' 'active' %}{% if preview_query %}?{{ preview_query }}{% endif %}{% endif %}">End Unsafe Mode</a>
+      {% endif %}
     </div>
   </main>
+{% endblock %}
+
+{% block scripts %}
+  {% if recording_session %}
+    <script>
+      (function () {
+        var clock = document.getElementById("record-clock");
+        var state = document.getElementById("record-state");
+        var token = document.querySelector("[name=csrfmiddlewaretoken]");
+        if (clock && clock.dataset.start) {
+          var started = new Date(clock.dataset.start).getTime();
+          function tick() {
+            var total = Math.max(0, Math.floor((Date.now() - started) / 1000));
+            var minutes = Math.floor(total / 60);
+            var seconds = String(total % 60).padStart(2, "0");
+            clock.textContent = minutes + ":" + seconds;
+            window.setTimeout(tick, 250);
+          }
+          tick();
+        }
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !token) {
+          if (state) state.textContent = "This browser cannot record audio.";
+          return;
+        }
+        navigator.mediaDevices.getUserMedia({audio: true}).then(function (stream) {
+          var recorder = new MediaRecorder(stream);
+          recorder.ondataavailable = function (event) {
+            if (!event.data || !event.data.size) return;
+            var body = new FormData();
+            body.append("csrfmiddlewaretoken", token.value);
+            body.append("audio", event.data, "clip.webm");
+            fetch("{% url 'session_recording' recording_session.id %}", {
+              method: "POST",
+              body: body,
+              credentials: "same-origin"
+            });
+          };
+          recorder.start(5000);
+          if (state) state.textContent = "Audio recording in progress";
+          window.addEventListener("pagehide", function () {
+            if (recorder.state !== "inactive") recorder.stop();
+            stream.getTracks().forEach(function (track) { track.stop(); });
+          });
+        }).catch(function () {
+          if (state) state.textContent = "The microphone was not allowed, so recording did not start.";
+        });
+      })();
+    </script>
+  {% endif %}
 {% endblock %}

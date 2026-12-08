@@ -27,24 +27,33 @@ The decision is a yes-or-no check-in from four numeric signals. Logistic regress
 
 ## Workflow
 
-1. The live trip posts a location to `/sessions/<id>/location/`. This demo sends 401 W Springfield Ave, Urbana, rather than asking the browser for GPS.
+1. The live trip posts a location to `/sessions/<id>/location/`. The page asks the browser for that point and repeats it about every 20 seconds while the tab is open. If location is denied, no point is sent.
 2. Updates with accuracy worse than 100 meters are ignored.
 3. Saved points are read about every 20 seconds.
 4. Stop time and movement are computed from those points.
 5. If you picked a place from the search, Byway already has its pin. Otherwise the first accepted point looks up the destination. That same update asks for a road route. The request sends the start point and destination to the routing service. Later points stay in Byway.
-6. Deviation is the distance from the latest point to that route, after a small allowance that is wider for a rideshare. Arrival slip compares the time already used plus the time left on the route with the original estimate.
-7. If no route is found, those two signals stay at 0.
-8. The pipeline returns a probability.
-9. The score is saved. If it crosses the trip's threshold, Byway opens a check-in.
+6. Deviation is the distance from the latest point to that route, after a small allowance that is wider for a rideshare. A cycle uses the bike route and the same allowance as transit. Arrival slip compares the time already used plus the time left on the route with the original estimate.
+7. If no route is found, deviation stays at 0. A stop under 20 minutes also leaves lateness at 0. A stop of 20 minutes or more is copied into lateness so the score can see it.
+8. The pipeline returns a probability. That fit does not change.
+9. If this person already has two scored trips, Byway compares the stop and the deviation with those trips. The same type and destination are used when there are two of them. A familiar pattern lowers the probability. A stop or deviation well outside the pattern raises it.
+10. The score is saved. If it crosses the trip's threshold, Byway opens a check-in.
+11. The saved score includes one sentence about the strongest signal. That sentence is written on this machine from the four numbers, the score, and the destination name. It does not add a new decision.
+12. If `BYWAY_LLM_API_KEY` is set, Byway asks an OpenAI-compatible chat endpoint for that sentence and sends only the destination name and the four numbers. It does not send the location trail or a contact's phone number. The call times out after 4 seconds. A missing key, a refused connection, or a bad response keeps the local sentence. The logistic regression still decides whether to check in.
 
 The same pipeline scores the Model Lab cases. That page does not open a check-in.
 
-`GET /sessions/<id>/score.json` returns the current score without opening a check-in. It asks for two location updates first.
+`GET /sessions/<id>/score.json` returns the current score and that sentence without opening a check-in. It asks for two location updates first.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `BYWAY_LLM_API_KEY` | empty | Optional key. Empty means the local sentence is used. |
+| `BYWAY_LLM_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible base URL. |
+| `BYWAY_LLM_MODEL` | `gpt-4o-mini` | Model name sent to that endpoint. |
 
 ## Limits
 
-- If the routing service is unavailable, deviation and arrival slip stay at 0. A stop can still move the score. On the current fit, 25 minutes in one place with no route is about 0.45, so Cautious checks in and Balanced stays on track.
-- The live map uses the demo start above. Updates stop when the browser tab closes.
+- If the routing service is unavailable and the stop is shorter than 20 minutes, deviation and arrival slip stay at 0. A stop of 20 minutes or more is copied into arrival slip, because leaving lateness at 0 hid that stop. Before that change, a 25-minute stop with no route scored 0.4455: Cautious checked in and Balanced stayed on track. After the change, the same stop scores about 0.92 and Balanced checks in. An 8-minute stop with the same copy is about 0.23 and stays on track.
+- Location updates stop when the session screen closes. The trip does not use a stand-in address.
 - The training examples were written by hand. They are not a record of real trips.
 - Closing the browser tab ends location updates.
 - A phone text is not sent. Pings are stored in Byway.

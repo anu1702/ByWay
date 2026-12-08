@@ -8,7 +8,7 @@ from trips.monitor import haversine_miles
 from trips.routing import CAMPUS, USER_AGENT, _context
 
 # Higher means a better place to head for when you feel unsafe.
-# A mile of extra walking costs 40 points, so a close staffed store can beat a distant station.
+# Safety here is staffing, not a crime score. A mile costs 80 points, so a closer place climbs ahead of a higher-staffed place that is farther away.
 CATEGORIES = {
     "police": (100, "Police"),
     "hospital": (92, "Hospital"),
@@ -16,13 +16,25 @@ CATEGORIES = {
     "clinic": (70, "Clinic"),
     "pharmacy": (62, "Pharmacy"),
     "library": (58, "Library"),
+    "supermarket": (54, "Supermarket"),
+    "grocery": (52, "Grocery store"),
+    "restaurant": (50, "Restaurant"),
+    "fast_food": (47, "Fast food"),
+    "cafe": (44, "Cafe"),
     "fuel": (48, "Gas station"),
     "convenience": (45, "Convenience store"),
 }
+SHOP_KINDS = {
+    "convenience": "convenience",
+    "supermarket": "supermarket",
+    "grocery": "grocery",
+}
+AMENITY_QUERY = "police|hospital|clinic|pharmacy|library|fire_station|fuel|restaurant|cafe|fast_food"
+SHOP_QUERY = "convenience|supermarket|grocery"
 ASSUMED_OPEN = {"police", "hospital", "fire_station"}
-MILE_COST = 40
+MILE_COST = 80
 SEARCH_METERS = 4000
-RESULT_LIMIT = 6
+RESULT_LIMIT = 8
 ENDPOINTS = (
     "https://overpass.openstreetmap.fr/api/interpreter",
     "https://overpass-api.de/api/interpreter",
@@ -87,19 +99,17 @@ def nearby_open_places(latitude, longitude, moment):
                 continue
             miles = haversine_miles((latitude, longitude), (place["latitude"], place["longitude"]))
             weight, label = CATEGORIES[kind]
-            backup.append(_row(place["name"], label, place["latitude"], place["longitude"], miles, weight, assumed))
+            backup.append(_row(place["name"], label, kind, place["latitude"], place["longitude"], miles, weight, assumed))
         return {"places": _best(backup), "fallback": True}
     return {"places": places_from_elements(elements, latitude, longitude, moment), "fallback": False}
 
 
 def _overpass(latitude, longitude):
     query = f"""
-[out:json][timeout:8];
+[out:json][timeout:20];
 (
-  node["amenity"~"^(police|hospital|clinic|pharmacy|library|fire_station|fuel)$"](around:{SEARCH_METERS},{latitude},{longitude});
-  way["amenity"~"^(police|hospital|clinic|pharmacy|library|fire_station|fuel)$"](around:{SEARCH_METERS},{latitude},{longitude});
-  node["shop"="convenience"](around:{SEARCH_METERS},{latitude},{longitude});
-  way["shop"="convenience"](around:{SEARCH_METERS},{latitude},{longitude});
+  nwr["amenity"~"^({AMENITY_QUERY})$"](around:{SEARCH_METERS},{latitude},{longitude});
+  nwr["shop"~"^({SHOP_QUERY})$"](around:{SEARCH_METERS},{latitude},{longitude});
 );
 out center tags;
 """
@@ -111,7 +121,7 @@ out center tags;
             headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
         )
         try:
-            with urlopen(request, timeout=8, context=_context()) as response:
+            with urlopen(request, timeout=20, context=_context()) as response:
                 payload = json.loads(response.read().decode("utf-8"))
         except (URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError):
             continue
@@ -121,13 +131,21 @@ out center tags;
     return None
 
 
+def _kind(tags):
+    shop = SHOP_KINDS.get(tags.get("shop"))
+    if shop:
+        return shop
+    amenity = tags.get("amenity")
+    if amenity in CATEGORIES:
+        return amenity
+    return None
+
+
 def _place_from_element(element, latitude, longitude, moment):
     if not isinstance(element, dict):
         return None
     tags = element.get("tags") or {}
-    kind = tags.get("amenity")
-    if tags.get("shop") == "convenience":
-        kind = "convenience"
+    kind = _kind(tags)
     if kind not in CATEGORIES:
         return None
     point = _point(element)
@@ -145,22 +163,40 @@ def _place_from_element(element, latitude, longitude, moment):
     if not name:
         return None
     miles = haversine_miles((latitude, longitude), point)
-    return _row(name, label, point[0], point[1], miles, weight, assumed)
+    return _row(name, label, kind, point[0], point[1], miles, weight, assumed)
 
 
-def _row(name, label, latitude, longitude, miles, weight, assumed):
-    hours = "Usually staffed around the clock" if assumed else "Open now"
+def _row(name, label, kind, latitude, longitude, miles, weight, assumed):
+    safety = _safety_phrase(kind, assumed)
     return {
         "name": name[:120],
-        "label": f"{label} · {hours} · {_miles(miles)}",
+        "label": f"{label} · {safety} · {_miles(miles)}",
+        "kind": kind,
         "latitude": latitude,
         "longitude": longitude,
         "miles": miles,
+        "safety": weight,
         "score": weight - miles * MILE_COST,
     }
 
 
+def _safety_phrase(kind, assumed):
+    if kind in {"police", "hospital"}:
+        return "Higher safety, staffed"
+    if kind in {"fire_station", "clinic"}:
+        return "Staffed help"
+    if kind in {"pharmacy", "library"}:
+        return "Public and staffed"
+    if assumed:
+        return "Usually staffed"
+    return "Open to the public"
+
+
 def _best(places):
+    return _unique(places)[:RESULT_LIMIT]
+
+
+def _unique(places):
     unique = []
     for place in sorted(places, key=lambda item: (-item["score"], item["miles"], item["name"])):
         if any(
@@ -170,8 +206,6 @@ def _best(places):
         ):
             continue
         unique.append(place)
-        if len(unique) >= RESULT_LIMIT:
-            break
     return unique
 
 

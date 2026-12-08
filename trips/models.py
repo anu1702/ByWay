@@ -69,9 +69,13 @@ class SafetySession(models.Model):
     destination = models.CharField(max_length=120)
     monitoring = models.CharField(max_length=20, default="balanced")
     status = models.CharField(max_length=20, default="active")
+    safe_trip = models.BooleanField(default=False)
     missed_checkins = models.PositiveSmallIntegerField(default=0)
     escalated = models.BooleanField(default=False)
     marked_safe = models.BooleanField(default=False)
+    recording = models.BooleanField(default=False)
+    unsafe_active = models.BooleanField(default=False)
+    recording_started_at = models.DateTimeField(null=True, blank=True)
     latitude = models.FloatField(null=True, blank=True)
     longitude = models.FloatField(null=True, blank=True)
     destination_latitude = models.FloatField(null=True, blank=True)
@@ -127,6 +131,8 @@ class TripScore(models.Model):
     movement_mph = models.FloatField()
     route_ready = models.BooleanField(default=False)
     model_name = models.CharField(max_length=80)
+    pattern_note = models.CharField(max_length=160, blank=True, default="")
+    explanation = models.CharField(max_length=280, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -135,6 +141,12 @@ class TripScore(models.Model):
     @property
     def decision(self):
         return "Check-in" if self.anomaly else "On track"
+
+
+class TripAudio(models.Model):
+    session = models.ForeignKey(SafetySession, on_delete=models.CASCADE, related_name="recordings")
+    stored_name = models.CharField(max_length=160)
+    created_at = models.DateTimeField(auto_now_add=True)
 
 
 class ContactPing(models.Model):

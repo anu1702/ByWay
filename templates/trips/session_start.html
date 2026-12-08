@@ -10,21 +10,22 @@
       </a>
       <h1>Start Safety Session</h1>
     </header>
+    {% if error %}
+      <p class="banner">{{ error }}</p>
+    {% endif %}
     <form class="session-form" action="{% url 'session_begin' %}" method="post">
       {% csrf_token %}
       <fieldset>
         <legend>Trip type</legend>
         <div class="type-grid">
           <label class="type"><input type="radio" name="trip_type" value="walk" checked><span>Walk</span></label>
-          <label class="type"><input type="radio" name="trip_type" value="rideshare"><span>Rideshare</span></label>
+          <label class="type"><input type="radio" name="trip_type" value="cycle"><span>Cycle</span></label>
           <label class="type"><input type="radio" name="trip_type" value="transit"><span>Transit</span></label>
-          <label class="type"><input type="radio" name="trip_type" value="run"><span>Run</span></label>
-          <label class="type"><input type="radio" name="trip_type" value="date"><span>Date</span></label>
-          <label class="type"><input type="radio" name="trip_type" value="travel"><span>Travel</span></label>
+          <label class="type"><input type="radio" name="trip_type" value="rideshare"><span>Rideshare</span></label>
         </div>
       </fieldset>
       <label class="field">Destination
-        <input id="destination" type="text" name="destination" value="Main Library" maxlength="120" autocomplete="off">
+        <input id="destination" type="text" name="destination" maxlength="120" autocomplete="off" placeholder="Where are you going?">
       </label>
       <button class="button button-ghost" id="find-places" type="button">Find places</button>
       <div id="place-results" class="place-results" hidden></div>
@@ -32,7 +33,7 @@
       <input type="hidden" name="place_latitude" id="place-latitude">
       <input type="hidden" name="place_longitude" id="place-longitude">
       <p class="fine" id="place-note">Find places to choose a match near campus. Add a city, such as Chicago, Illinois, for somewhere farther away.</p>
-      <a class="text-link" href="{% url 'safe_nearby' %}">Feeling unsafe? Find an open place near you.</a>
+      <a class="text-link" href="{% url 'safe_nearby' %}" data-ask-location="safe">Feeling unsafe? Find an open place near you.</a>
       <div class="field">
         <span id="share-label">Share with</span>
         <details class="dropdown" id="share-dropdown">
@@ -116,6 +117,7 @@
         results.hidden = true;
         results.replaceChildren();
         clearPlace();
+        note.hidden = false;
         if (query.length < 2) {
           note.textContent = "Type at least two letters, then find places.";
           return;
@@ -127,6 +129,7 @@
           .then(function (data) {
             var places = data.places || [];
             if (!places.length) {
+              note.hidden = false;
               note.textContent = data.error || "No matching places. You can still start with the name you typed.";
               return;
             }
@@ -149,12 +152,30 @@
             results.hidden = false;
             results.querySelector("input").checked = true;
             choose(places[0]);
-            note.textContent = "Pick the OpenStreetMap place you mean.";
+            note.textContent = "";
+            note.hidden = true;
           })
           .catch(function () {
+            note.hidden = false;
             note.textContent = "The map search is unavailable. You can still start with the name you typed.";
           })
           .finally(function () { find.disabled = false; });
+      });
+    })();
+    (function () {
+      var form = document.querySelector(".session-form");
+      var destination = document.getElementById("destination");
+      if (!form || !window.bywayLocate) return;
+      form.addEventListener("submit", function (event) {
+        if (form.dataset.located === "1") return;
+        if (!destination || !destination.value.trim()) return;
+        var stored = window.bywayLocate.read();
+        if (stored && stored.ok) return;
+        event.preventDefault();
+        window.bywayLocate.ask(function () {
+          form.dataset.located = "1";
+          form.submit();
+        });
       });
     })();
   </script>
