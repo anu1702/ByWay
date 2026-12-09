@@ -4,6 +4,10 @@ Byway is a personal safety companion for a trip you choose to share. You pick a 
 
 Byway does not call or text anyone. Call 911 only opens your phone's dialer.
 
+The deployed app is https://byway.onrender.com. Choose **Use demo mode**, or sign in as `maya` / `byway-demo`. A free Render service sleeps when it is idle, so the first visit can take about a minute.
+
+Byway is for someone on a walk, a bike or scooter ride, a transit trip, or a rideshare who wants a check-in before they would press an emergency button. The score asks. The person decides. A staffed place nearby is a place with people working, not a crime score and not a guarantee.
+
 ## Features
 
 - Accounts, with separate contacts, escalation rules, and trips.
@@ -48,7 +52,7 @@ Do not commit a `.env` file. The database file `db.sqlite3` is also ignored.
 
 ## Database
 
-Byway uses SQLite. `migrate` creates `db.sqlite3` in the project folder.
+On your own machine, with no `DATABASE_URL`, Byway uses SQLite. `migrate` creates `db.sqlite3` in the project folder. The deployed app uses Neon Postgres in AWS us-east-2. Render sets `DATABASE_URL` to the direct Neon connection string.
 
 ```bash
 python manage.py migrate
@@ -92,15 +96,11 @@ Demo sign-in is the same account: `maya` / `byway-demo`.
 
 ## Deploy on Render and Neon
 
-The app on your machine keeps using SQLite until `DATABASE_URL` is set. Render runs the same Django project and stores data in Neon Postgres. Set `BYWAY_GROQ_API_KEY` on Render. Groq then writes the planned-trip summary, and Whisper transcribes a clear recording.
+The live site is https://byway.onrender.com. Render runs this Django project. Neon Postgres stores the accounts and trips. `BYWAY_GROQ_API_KEY` is set on Render, so Groq writes the planned-trip summary and Whisper transcribes a clear recording. `DJANGO_DEBUG` is `false`. Render generated `DJANGO_SECRET_KEY`. The build command is `./build.sh`. The start command is `gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 2`.
 
-1. In Neon, create a project in AWS us-east-2 (Ohio), the same region as the Render service. Copy the **direct** connection string. Its host does not contain `-pooler`. Keep `sslmode=require`.
-2. Push this project to GitHub. Render builds the code that is on GitHub.
-3. In Render, create a Blueprint from `render.yaml`, or create a Python web service with build command `./build.sh` and start command `gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 2`.
-4. Set `DATABASE_URL` to the Neon string and `BYWAY_GROQ_API_KEY` to the Groq key. Leave `DJANGO_DEBUG` as `false`. Render generates `DJANGO_SECRET_KEY`.
-5. Deploy. The build installs dependencies, collects static files, and runs migrations. Open the `onrender.com` address and choose **Use demo mode**.
+The service sleeps after it is idle, and Neon can pause an idle database. The next request wakes both. Audio recordings live on the Render disk and are removed when that service restarts or redeploys. Neon has the demo account, three contacts, and the seeded trips. The rest of the local `db.sqlite3` file was not copied.
 
-A free Render service sleeps after it is idle, so the first visit can take about a minute. Neon can pause an idle database the same way. The next request wakes both. Audio recordings live on the Render disk and are removed when that service restarts or redeploys. The trips already stored in the local `db.sqlite3` file are not copied to Neon.
+To reproduce that deploy, create a Neon project in AWS us-east-2, copy the direct connection string (the host does not contain `-pooler`, and `sslmode=require` stays in the string), and create a Render Blueprint from `render.yaml`. Set `DATABASE_URL` and `BYWAY_GROQ_API_KEY` in Render. Do not commit either value.
 
 ## Running it for someone else
 
@@ -110,12 +110,12 @@ Two ways to host the check-in decision:
 
 | Factor | Score on the app server | Hosted language-model API |
 | --- | --- | --- |
-| Hardware | One CPU. About 1 GB of RAM is enough for Django and scikit-learn. SQLite is a file on that machine. | The decision would move off the machine. The app server can stay small. |
+| Hardware | One CPU. About 1 GB of RAM is enough for Django and scikit-learn. No GPU. The deployed database is Neon Postgres. A local run uses a SQLite file. | The decision would move off the machine. The app server can stay small. |
 | Estimated monthly cost | A small always-on host is on the order of $7–25. The score itself adds no per-request fee. | Token fees add up with every check-in. A few hundred scored updates a day is a few dollars. Tens of thousands of updates a day is more, and it depends on the vendor's price. |
 | Latency | About 0.06 ms to score four numbers after the model is loaded on this machine. The map and route requests are slower because they leave the machine. | Extra network time, often well under a second, plus the 4 second timeout Byway already uses for the optional sentence. |
 | Maintenance | You update Django, scikit-learn, and the host. | You also watch the vendor's outages, price, and model name. |
 | Scalability | The score is cheap. The route request and the open-place search are the slow parts. | The score becomes a paid remote call, and a vendor limit can stop check-ins. |
-| Privacy | Location points stay in SQLite. The score does not send them to a model vendor. | A prompt can leak the destination and the four numbers unless you keep the sentence local. Byway does not send the location trail or a contact's phone number. |
+| Privacy | Location points stay in Neon when deployed, or in SQLite on a local run. The score does not send them to a model vendor. | A prompt can leak the destination and the four numbers unless you keep the sentence local. Byway does not send the location trail or a contact's phone number. |
 
 At 10,000 people opening the app in a day, assume 1,000 of them start a trip and each trip posts a location about every 20 seconds for 20 minutes. That is about 60,000 location posts and about 60,000 scores. The score still fits on one CPU. The first bottleneck is the OpenStreetMap route and place requests, which are rate-limited public services. Neon Postgres can take the concurrent writes. Keep the score local. Cache routes, and add a queue only if place search starts timing out. These counts are assumptions, not measured traffic.
 

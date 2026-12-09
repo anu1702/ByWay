@@ -1,5 +1,7 @@
 # Byway AI
 
+The deployed app is https://byway.onrender.com. Sign in with demo mode. The check-in score runs on that server. Ending a planned trip there writes the Groq summary described below.
+
 ## Model
 
 `logistic-regression-dev-v1` is a scikit-learn `Pipeline`: `StandardScaler` then `LogisticRegression`.
