@@ -4,7 +4,7 @@ Byway is a personal safety companion for a trip you choose to share. You pick a 
 
 Byway does not call or text anyone. Call 911 only opens your phone's dialer.
 
-The deployed app is https://byway.onrender.com. Choose **Use demo mode**, or sign in as `maya` / `byway-demo`. A free Render service sleeps when it is idle, so the first visit can take about a minute.
+The deployed app is https://byway-7d03.onrender.com. Choose **Use demo mode**, or sign in as `maya` / `byway-demo`. A free Render service sleeps when it is idle, so the first visit can take about a minute.
 
 Byway is for someone on a walk, a bike or scooter ride, a transit trip, or a rideshare who wants a check-in before they would press an emergency button. The score asks. The person decides. A staffed place nearby is a place with people working, not a crime score and not a guarantee.
 
@@ -96,7 +96,7 @@ Demo sign-in is the same account: `maya` / `byway-demo`.
 
 ## Deploy on Render and Neon
 
-The live site is https://byway.onrender.com. Render runs this Django project. Neon Postgres stores the accounts and trips. `BYWAY_GROQ_API_KEY` is set on Render, so Groq writes the planned-trip summary and Whisper transcribes a clear recording. `DJANGO_DEBUG` is `false`. Render generated `DJANGO_SECRET_KEY`. The build command is `./build.sh`. The start command is `gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 2`.
+The live site is https://byway-7d03.onrender.com. Render runs this Django project. Neon Postgres stores the accounts and trips. `BYWAY_GROQ_API_KEY` is set on Render, so Groq writes the planned-trip summary and Whisper transcribes a clear recording. `DJANGO_DEBUG` is `false`. Render generated `DJANGO_SECRET_KEY`. The build command is `./build.sh`. The start command is `gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 2`.
 
 The service sleeps after it is idle, and Neon can pause an idle database. The next request wakes both. Audio recordings live on the Render disk and are removed when that service restarts or redeploys. Neon has the demo account, three contacts, and the seeded trips. The rest of the local `db.sqlite3` file was not copied.
 
