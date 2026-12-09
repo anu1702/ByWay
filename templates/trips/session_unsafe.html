@@ -13,7 +13,7 @@
     </header>
     {% if recording_session %}
       <div class="pulse" aria-hidden="true">
-        <span id="record-clock" data-start="{{ recording_session.recording_started_at|date:'c' }}">0:00</span>
+        <span id="record-clock" data-start="{{ recording_session.recording_started_at|date:'c' }}">00:00</span>
       </div>
       <p class="timer-label">Recording</p>
     {% else %}
@@ -23,12 +23,12 @@
       <p class="timer-label">Sample timer</p>
     {% endif %}
     <ul class="unsafe-list">
-      <li>Live location shared with {{ share_with }}</li>
+      <li>{% if share_with %}Live location shared with {{ share_with }}{% else %}Location saved in Byway{% endif %}</li>
       <li id="record-state">{% if recording_session %}Starting audio recording{% else %}Audio recording in progress{% endif %}</li>
       <li>High-sensitivity monitoring</li>
     </ul>
     {% if recording_session %}
-      <p class="fine">Saved in Byway for {{ share_with }}. A phone text is not sent yet.</p>
+      <p class="fine">{% if share_with %}Saved in Byway for {{ share_with }}. {% endif %}A phone text is not sent yet.</p>
     {% endif %}
     <div class="unsafe-actions">
       <a class="button call-911-solid" href="tel:911">Call 911</a>
@@ -55,12 +55,26 @@
           var started = new Date(clock.dataset.start).getTime();
           function tick() {
             var total = Math.max(0, Math.floor((Date.now() - started) / 1000));
-            var minutes = Math.floor(total / 60);
+            var minutes = String(Math.floor(total / 60)).padStart(2, "0");
             var seconds = String(total % 60).padStart(2, "0");
             clock.textContent = minutes + ":" + seconds;
             window.setTimeout(tick, 250);
           }
           tick();
+        }
+        if (token && navigator.geolocation) {
+          navigator.geolocation.watchPosition(function (position) {
+            var place = new FormData();
+            place.append("csrfmiddlewaretoken", token.value);
+            place.append("latitude", position.coords.latitude);
+            place.append("longitude", position.coords.longitude);
+            place.append("accuracy", position.coords.accuracy);
+            fetch("{% url 'session_location' recording_session.id %}", {
+              method: "POST",
+              body: place,
+              credentials: "same-origin"
+            });
+          }, function () {}, {enableHighAccuracy: true, maximumAge: 5000, timeout: 10000});
         }
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !token) {
           if (state) state.textContent = "This browser cannot record audio.";

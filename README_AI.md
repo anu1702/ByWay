@@ -44,6 +44,27 @@ The same pipeline scores the Model Lab cases. That page does not open a check-in
 
 `GET /sessions/<id>/score.json` returns the current score and that sentence without opening a check-in. It asks for two location updates first.
 
+## Trip summary
+
+Ending a planned trip, or choosing Update summary on that ended trip, writes a recap and saves it on the session. The live trip page does not show it while the trip is active. Ending Unsafe Mode that was started on its own also writes a recap. That recap is on the Unsafe Mode page opened from My Trips. The live Unsafe Mode screen does not show it.
+
+The recap covers the check-ins and how the person answered, moments that looked unusual, and a recording when the words are clear. A moment counts as unusual when the saved score is an anomaly, the point is at least 0.35 miles off the route, the stop is at least 8 minutes, or the arrival is at least 10 minutes late. The summary does not decide that the person is unsafe, and it does not send a phone text.
+
+The deployed app sets `BYWAY_GROQ_API_KEY`. Groq writes the recap for a planned trip. The chat model is `qwen/qwen3.8-27b` unless `BYWAY_GROQ_MODEL` names another one. The call sends the destination name, the trip type, the monitoring level, check-in times and answers, the unusual moments, and a transcript when one is clear. It does not send a phone number or map coordinates. The timeout is 20 seconds.
+
+Unsafe Mode started on its own is summarized in the app. That recap says it was on its own, when it started, how many location points were saved, and what happened with the recording. It does not call Groq.
+
+Groq Whisper (`whisper-large-v3-turbo`) transcribes a saved recording before the summary is written. Byway sends at most the three newest clips, skips a clip over 1.5 MB, and stops after about 24 seconds. A transcript shorter than eight words, or one that does not end as a sentence, is dropped. The summary then says a short recording was saved and the words were not clear enough to summarize. It does not quote the fragment.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `BYWAY_GROQ_API_KEY` | set for the deployed app | Groq key. It writes the planned-trip summary and transcribes a clear recording. |
+| `BYWAY_GROQ_BASE_URL` | `https://api.groq.com/openai/v1` | Base URL for those calls. |
+| `BYWAY_GROQ_MODEL` | `qwen/qwen3.8-27b` | Chat model for the summary. |
+| `BYWAY_GROQ_WHISPER_MODEL` | `whisper-large-v3-turbo` | Transcription model. |
+
+## Optional check-in sentence
+
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `BYWAY_LLM_API_KEY` | empty | Optional key. Empty means the local sentence is used. |
@@ -57,6 +78,7 @@ The same pipeline scores the Model Lab cases. That page does not open a check-in
 - The training examples were written by hand. They are not a record of real trips.
 - Closing the browser tab ends location updates.
 - A phone text is not sent. Pings are stored in Byway.
+- The trip summary is a recap of a finished trip. It does not open a check-in and it does not change the score.
 
 ## If scoring fails
 

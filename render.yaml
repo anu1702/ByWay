@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: byway
+    runtime: python
+    plan: free
+    region: ohio
+    buildCommand: ./build.sh
+    startCommand: gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 2
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.9"
+      - key: DJANGO_DEBUG
+        value: "false"
+      - key: DJANGO_SECRET_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: BYWAY_GROQ_API_KEY
+        sync: false
+      - key: BYWAY_GROQ_BASE_URL
+        value: https://api.groq.com/openai/v1
+      - key: BYWAY_GROQ_MODEL
+        value: qwen/qwen3.8-27b
+      - key: BYWAY_GROQ_WHISPER_MODEL
+        value: whisper-large-v3-turbo

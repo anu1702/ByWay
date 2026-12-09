@@ -17,23 +17,29 @@
       <a href="{% url 'trips' %}?status=active" {% if trip_filter == "active" %}aria-current="page"{% endif %}>Active</a>
       <a href="{% url 'trips' %}?status=pinged" {% if trip_filter == "pinged" %}aria-current="page"{% endif %}>Pinged</a>
     </div>
-    {% if sessions %}
-      <ul class="member-list">
-        {% for item in sessions %}
-          <li>
-            <a class="trip-link" href="{% url 'session_live' item.id %}">
-              <span class="avatar" aria-hidden="true">{{ item.destination|first }}</span>
-              <span>
-                <strong>{{ item.trip_type|title }} to {{ item.destination }}</strong>
-                <small>{% if item.marked_safe %}Marked safe{% elif item.escalated %}Contacts pinged{% elif item.status == "active" %}Active{% else %}{{ item.status|title }}{% endif %}</small>
-              </span>
-            </a>
-          </li>
-        {% endfor %}
-      </ul>
-    {% endif %}
-    <p class="fine">Earlier sample trips stay below.</p>
     <ul class="member-list">
+      {% for item in unsafe_rows %}
+        <li>
+          <a class="trip-link" href="{% url 'unsafe_record' item.id %}">
+            <span class="avatar avatar-alert" aria-hidden="true">!</span>
+            <span>
+              <strong>{{ item.recording_started_at|default:item.created_at|date:"M j" }} · Unsafe Mode</strong>
+              <small>{% if item.status == "active" %}In progress{% else %}Ended{% endif %}</small>
+            </span>
+          </a>
+        </li>
+      {% endfor %}
+      {% for item in sessions %}
+        <li>
+          <a class="trip-link" href="{% url 'session_live' item.id %}">
+            <span class="avatar" aria-hidden="true">{{ item.destination|first }}</span>
+            <span>
+              <strong>{{ item.created_at|date:"M j" }} · {{ item.trip_type|title }}</strong>
+              <small>{% if item.marked_safe %}Marked safe{% elif item.escalated %}Contacts pinged{% elif item.status == "active" %}Active{% else %}Ended{% endif %} · {{ item.destination }}</small>
+            </span>
+          </a>
+        </li>
+      {% endfor %}
       <li>
         <a class="trip-link" href="{% url 'session_mode' 'incident' %}">
           <span class="avatar" aria-hidden="true">!</span>
@@ -44,18 +50,22 @@
         </a>
       </li>
       <li>
-        <span class="avatar avatar-2" aria-hidden="true">T</span>
-        <span>
-          <strong>Nov 2 · Transit</strong>
-          <small>Completed · Main Library</small>
-        </span>
+        <a class="trip-link" href="{% url 'session_mode' 'active' %}">
+          <span class="avatar avatar-2" aria-hidden="true">T</span>
+          <span>
+            <strong>Nov 2 · Transit</strong>
+            <small>Completed · Main Library</small>
+          </span>
+        </a>
       </li>
       <li>
-        <span class="avatar avatar-3" aria-hidden="true">R</span>
-        <span>
-          <strong>Nov 8 · Run</strong>
-          <small>Completed · Illini Union</small>
-        </span>
+        <a class="trip-link" href="{% url 'session_mode' 'active' %}">
+          <span class="avatar avatar-3" aria-hidden="true">R</span>
+          <span>
+            <strong>Nov 8 · Run</strong>
+            <small>Completed · Illini Union</small>
+          </span>
+        </a>
       </li>
     </ul>
   </main>

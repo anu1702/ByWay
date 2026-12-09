@@ -25,6 +25,25 @@
     {{ map_center|json_script:"trip-center" }}
     {{ destination_point|json_script:"trip-destination" }}
     <p class="fine" id="location-note">{% if session.status != "active" %}This session has ended. Location updates have stopped.{% else %}Asking for your location. It is used only while this tab is open.{% endif %}</p>
+    {% if session.status != "active" %}
+    <section class="panel" id="ai-summary">
+      <h2>AI summary</h2>
+      {% if ai_summary %}
+        <p class="summary-text">{{ ai_summary }}</p>
+        <p class="fine">Saved in Byway for you to review. It is not sent to a contact. A phone text is not sent.</p>
+        <form method="post" action="{% url 'session_summary' session.id %}">
+          {% csrf_token %}
+          <button class="button button-ghost" type="submit">Update summary</button>
+        </form>
+      {% else %}
+        <p class="fine">Written when this trip ends and when Unsafe Mode starts. It covers check-ins, what looked unusual, and any recording.</p>
+        <form method="post" action="{% url 'session_summary' session.id %}">
+          {% csrf_token %}
+          <button class="button" type="submit">View AI summary</button>
+        </form>
+      {% endif %}
+    </section>
+    {% endif %}
     {% if session.status == "active" %}
       <button class="button button-ghost" id="share-location" type="button" hidden>Share my location</button>
     {% endif %}
@@ -130,22 +149,24 @@
         {% endif %}
         <form method="post" action="{% url 'session_answer' session.id %}">
           {% csrf_token %}
+          <input type="hidden" name="response" value="okay">
           <button class="button" type="submit">I’m Okay</button>
         </form>
         <form method="post" action="{% url 'session_answer' session.id %}">
           {% csrf_token %}
+          <input type="hidden" name="response" value="monitor">
           <button class="button button-ghost" type="submit">Keep Monitoring</button>
         </form>
         {% if not session.safe_trip %}
           <form method="post" action="{% url 'session_answer' session.id %}">
             {% csrf_token %}
-            <input type="hidden" name="next" value="places">
+            <input type="hidden" name="response" value="places">
             <button class="button button-ghost" type="submit">Get Me Out</button>
           </form>
         {% endif %}
         <form method="post" action="{% url 'session_answer' session.id %}">
           {% csrf_token %}
-          <input type="hidden" name="next" value="unsafe">
+          <input type="hidden" name="response" value="unsafe">
           <button class="button button-danger" type="submit">Activate Unsafe Mode</button>
         </form>
         <form id="miss-form" method="post" action="{% url 'session_miss' session.id %}">
@@ -203,7 +224,7 @@
         showRoute: function (points) {
           if (!points || points.length < 2) return;
           if (line) map.removeLayer(line);
-          line = L.polyline(points, {color: "#ff8a6a", weight: 4}).addTo(map);
+          line = L.polyline(points, {color: "#1b5e52", weight: 4}).addTo(map);
           map.fitBounds(line.getBounds(), {padding: [18, 18]});
         },
         showYou: function (latitude, longitude) {
@@ -212,7 +233,7 @@
               radius: 7,
               color: "#ffffff",
               weight: 2,
-              fillColor: "#ff8a6a",
+              fillColor: "#1b5e52",
               fillOpacity: 1
             }).addTo(map);
           } else {
@@ -222,7 +243,7 @@
       };
       window.bywayMap.showRoute(route);
       if (destination) {
-        L.circleMarker(destination, {radius: 6, color: "#ff5d78", weight: 2, fillColor: "#ff5d78", fillOpacity: 1}).addTo(map);
+        L.circleMarker(destination, {radius: 6, color: "#13463d", weight: 2, fillColor: "#13463d", fillOpacity: 1}).addTo(map);
       }
     })();
   </script>

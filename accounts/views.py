@@ -91,7 +91,6 @@ def profile(request):
         audio = request.POST.get("audio", "7")
         location = request.POST.get("location", "30")
         escalation = request.POST.get("escalation", "contacts")
-        summary = request.POST.get("summary", "review")
         if monitoring in {"cautious", "balanced", "calm"}:
             profile_row.monitoring = monitoring
         if audio in {"1", "7", "keep"}:
@@ -100,8 +99,6 @@ def profile(request):
             profile_row.location = location
         if escalation in {"contacts", "ask", "off"}:
             profile_row.escalation = escalation
-        if summary in {"review", "off"}:
-            profile_row.summary = summary
         profile_row.save()
         return redirect("/profile/?saved=1")
     return render(
@@ -112,7 +109,6 @@ def profile(request):
             "audio": profile_row.audio,
             "location": profile_row.location,
             "escalation": profile_row.escalation,
-            "summary": profile_row.summary,
             "saved": request.GET.get("saved") == "1",
         },
     )

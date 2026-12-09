@@ -14,6 +14,7 @@ Byway does not call or text anyone. Call 911 only opens your phone's dialer.
 - Model Lab, which runs the same model on four sample trips.
 - A JSON score for a trip, and a JSON export of a trip.
 - A check-in sentence written from the score. An optional language-model API can write that sentence. The logistic regression still decides the check-in.
+- A summary of the whole trip, written when the trip ends. It includes check-ins and how you answered, moments that looked unusual, and a recording when the words are clear enough to summarize. Groq writes that summary for a planned trip, after Whisper transcribes a clear recording. Unsafe Mode started on its own is summarized in the app from the saved path and recording. The summary stays in Byway. A phone text is not sent.
 - The same trip flows in a React Native app that talks to Django over `/api/`.
 
 ## Requirements
@@ -30,7 +31,7 @@ pip install -r requirements.txt
 
 ## Environment variables
 
-These are optional for local development. The defaults are for this machine only.
+Django's own settings have local defaults. The deployed app sets `BYWAY_GROQ_API_KEY`, so Groq writes the planned-trip summary and Whisper transcribes a clear recording.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -38,6 +39,10 @@ These are optional for local development. The defaults are for this machine only
 | `DJANGO_DEBUG` | `true` | `true` or `false` |
 | `DJANGO_ALLOWED_HOSTS` | `127.0.0.1,localhost` | Comma-separated hosts |
 | `BYWAY_LLM_API_KEY` | empty | Optional. See `README_AI.md`. Leave it empty to keep check-in sentences on this machine. |
+| `BYWAY_GROQ_API_KEY` | set for the deployed app | Groq key. It writes the planned-trip summary and transcribes a clear recording. |
+| `BYWAY_GROQ_BASE_URL` | `https://api.groq.com/openai/v1` | Base URL for that summary. |
+| `BYWAY_GROQ_MODEL` | `qwen/qwen3.8-27b` | Chat model for the summary. |
+| `BYWAY_GROQ_WHISPER_MODEL` | `whisper-large-v3-turbo` | Transcription model for a saved recording. |
 
 Do not commit a `.env` file. The database file `db.sqlite3` is also ignored.
 
@@ -61,9 +66,10 @@ A live trip asks the browser for your location and keeps posting it while that t
 
 ## AI
 
-The monitor is documented in `README_AI.md`.
+The monitor and the trip summary are documented in `README_AI.md`.
 
-- Start a safety session. Byway scores new location points on its own and opens a check-in when the score crosses the level you chose.
+- Start a safety session. Byway scores new location points on its own and opens a check-in when the score crosses the level you chose. The summary is not shown while that trip is still active.
+- End the trip. The trip page shows the summary. Update summary writes it again from the saved trip. An Unsafe Mode record opened from My Trips shows the summary for Unsafe Mode that was started on its own.
 - Open **Profile**, then **Model Lab**, and run the sample cases. That page shows the model's probabilities and does not start a trip.
 
 ## Phone app
@@ -84,9 +90,21 @@ Demo sign-in is the same account: `maya` / `byway-demo`.
 
 `EVALUATION.md` records five runs of the monitor, two failures, and the route-missing change. Those numbers were measured in this project. They are not accuracy, precision, or recall.
 
+## Deploy on Render and Neon
+
+The app on your machine keeps using SQLite until `DATABASE_URL` is set. Render runs the same Django project and stores data in Neon Postgres. Set `BYWAY_GROQ_API_KEY` on Render. Groq then writes the planned-trip summary, and Whisper transcribes a clear recording.
+
+1. In Neon, create a project in AWS us-east-2 (Ohio), the same region as the Render service. Copy the **direct** connection string. Its host does not contain `-pooler`. Keep `sslmode=require`.
+2. Push this project to GitHub. Render builds the code that is on GitHub.
+3. In Render, create a Blueprint from `render.yaml`, or create a Python web service with build command `./build.sh` and start command `gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 2`.
+4. Set `DATABASE_URL` to the Neon string and `BYWAY_GROQ_API_KEY` to the Groq key. Leave `DJANGO_DEBUG` as `false`. Render generates `DJANGO_SECRET_KEY`.
+5. Deploy. The build installs dependencies, collects static files, and runs migrations. Open the `onrender.com` address and choose **Use demo mode**.
+
+A free Render service sleeps after it is idle, so the first visit can take about a minute. Neon can pause an idle database the same way. The next request wakes both. Audio recordings live on the Render disk and are removed when that service restarts or redeploys. The trips already stored in the local `db.sqlite3` file are not copied to Neon.
+
 ## Running it for someone else
 
-This copy runs on your machine. A public host is not set up, because the live trip needs the phone's location permission, OpenStreetMap, and a process that stays up while the session screen is open. Another person can run that same path with the install steps above. No GPU is required. SQLite is the database file created by `migrate`.
+Another person can run Byway on their own machine with the install steps above. No GPU is required. Without `DATABASE_URL`, SQLite is the database file created by `migrate`.
 
 Two ways to host the check-in decision:
 
@@ -99,11 +117,13 @@ Two ways to host the check-in decision:
 | Scalability | The score is cheap. The route request and the open-place search are the slow parts. | The score becomes a paid remote call, and a vendor limit can stop check-ins. |
 | Privacy | Location points stay in SQLite. The score does not send them to a model vendor. | A prompt can leak the destination and the four numbers unless you keep the sentence local. Byway does not send the location trail or a contact's phone number. |
 
-At 10,000 people opening the app in a day, assume 1,000 of them start a trip and each trip posts a location about every 20 seconds for 20 minutes. That is about 60,000 location posts and about 60,000 scores. The score still fits on one CPU. The first bottleneck is the OpenStreetMap route and place requests, which are rate-limited public services, and then a single SQLite file under concurrent writes. Keep the score local. Put the database on a server that can take concurrent writes, cache routes, and add a queue only if place search starts timing out. These counts are assumptions, not measured traffic.
+At 10,000 people opening the app in a day, assume 1,000 of them start a trip and each trip posts a location about every 20 seconds for 20 minutes. That is about 60,000 location posts and about 60,000 scores. The score still fits on one CPU. The first bottleneck is the OpenStreetMap route and place requests, which are rate-limited public services. Neon Postgres can take the concurrent writes. Keep the score local. Cache routes, and add a queue only if place search starts timing out. These counts are assumptions, not measured traffic.
+
+The end-of-trip summary is separate from that score. A planned trip makes one Groq summary request when it ends, and a clear recording adds one Whisper request. Location posts do not call Groq. Unsafe Mode started on its own is summarized in the app and does not call Groq.
 
 ## Security
 
-- `DJANGO_SECRET_KEY` and `BYWAY_LLM_API_KEY` come from the environment. They are not in the repository. `.env` is gitignored.
+- `DJANGO_SECRET_KEY`, `BYWAY_LLM_API_KEY`, and `BYWAY_GROQ_API_KEY` come from the environment. They are not in the repository. `.env` is gitignored. The deployed app sets the Groq key. The summary prompt does not include a phone number or map coordinates. A clear recording is sent to Groq for transcription.
 - Forms and the JSON API check the destination, the coordinates, and the password. A bad score vector does not open a check-in.
 - The website uses Django login. The phone app uses a signed token that expires after 30 days. A trip is loaded only for the user who owns it.
 - Place search is limited to one request every couple of seconds per session. The optional language call times out after 4 seconds and falls back to the local sentence.

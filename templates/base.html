@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Byway{% endblock %}</title>
   <link rel="icon" href="{% static 'favicon.svg' %}">
-  <link rel="stylesheet" href="{% static 'css/app.css' %}">
+  <link rel="stylesheet" href="{% static 'css/app.css' %}?v=17">
   {% block head %}{% endblock %}
 </head>
 <body>
@@ -14,7 +14,7 @@
     <div class="phone">
       {% block sos %}
         <div class="emergency-row">
-          <a class="sos-strip" href="{% url 'session_mode' 'unsafe' %}?sos=1">
+          <a class="sos-strip" href="{% url 'unsafe_begin' %}">
             <span>SOS</span>
             <small>Unsafe Mode</small>
           </a>
@@ -25,7 +25,7 @@
       {% block tabbar %}{% endblock %}
     </div>
   </div>
-  <script src="{% static 'js/locate.js' %}"></script>
+  <script src="{% static 'js/locate.js' %}?v=9"></script>
   {% block scripts %}{% endblock %}
 </body>
 </html>

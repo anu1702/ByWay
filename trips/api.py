@@ -32,6 +32,7 @@ from trips.views import (
     _save_score,
     _session_or_404,
     _start_location_share,
+    _store_summary,
     _trip_signals,
 )
 
@@ -160,6 +161,7 @@ def _session_row(session):
         "route": stored_route(session),
         "steps": stored_steps(session),
         "summary": route_summary(session),
+        "ai_summary": session.ai_summary,
     }
 
 
@@ -410,6 +412,7 @@ def api_session_answer(request, session_id):
     if checkin and choice in {"ok", "monitor", "places", "unsafe"}:
         checkin.answered = True
         checkin.answered_at = timezone.now()
+        checkin.response = "okay" if choice == "ok" else choice
         checkin.save()
         session.missed_checkins = 0
         session.save(update_fields=["missed_checkins"])
@@ -432,7 +435,8 @@ def api_session_end(request, session_id):
     session.recording = False
     session.unsafe_active = False
     session.save(update_fields=["status", "recording", "unsafe_active"])
-    return JsonResponse({"ok": True})
+    _store_summary(session, request.user)
+    return JsonResponse({"ok": True, "ai_summary": session.ai_summary})
 
 
 @_auth

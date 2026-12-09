@@ -86,6 +86,7 @@ class SafetySession(models.Model):
     route_distance_meters = models.FloatField(null=True, blank=True)
     route_started_at = models.DateTimeField(null=True, blank=True)
     route_status = models.CharField(max_length=20, blank=True, default="")
+    ai_summary = models.TextField(blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -107,6 +108,7 @@ class CheckIn(models.Model):
     deadline = models.DateTimeField()
     answered = models.BooleanField(null=True, blank=True)
     answered_at = models.DateTimeField(null=True, blank=True)
+    response = models.CharField(max_length=20, blank=True, default="")
 
 
 class LocationFix(models.Model):

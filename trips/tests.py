@@ -11,9 +11,11 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase
 from django.utils import timezone
 
+from accounts.models import UserProfile
 from accounts.services import demo_user
 from trips.models import CheckIn, Contact, LocationFix, SafetySession, SessionContact, TripAudio, TripScore
 from trips.explain import explain_score
+from trips.summary import trip_summary
 from trips.monitor import adjust_for_pattern, decides, lab_rows, miles_from_path, probability, signals_from_fixes
 from trips.routing import directions_from_steps, places_from_payload
 from trips.safe_places import is_open, places_from_elements
@@ -73,6 +75,23 @@ class MonitorTests(TestCase):
             text = explain_score(signals, 0.86, "Main Library")
         self.assertIn("off the route", text)
         self.assertIn("You decide the next step.", text)
+        self.assertNotIn("test-key", text)
+
+    def test_trip_summary_falls_back_when_the_language_api_is_down(self):
+        user = demo_user()
+        session = SafetySession.objects.create(
+            user=user,
+            trip_type="walk",
+            destination="Main Library",
+            monitoring="balanced",
+        )
+        with patch.dict(
+            os.environ,
+            {"BYWAY_GROQ_API_KEY": "test-key", "BYWAY_GROQ_BASE_URL": "http://127.0.0.1:9"},
+        ):
+            text = trip_summary(session)
+        self.assertIn("Main Library", text)
+        self.assertIn("No audio was recorded.", text)
         self.assertNotIn("test-key", text)
 
     def test_distance_from_a_route(self):
@@ -181,6 +200,66 @@ class AccountAccessTests(TestCase):
         )
         response = self.client.get(f"/sessions/{session.id}/score.json")
         self.assertEqual(response.status_code, 400)
+
+    def test_a_trip_summary_can_be_reviewed_on_the_trip(self):
+        user = demo_user()
+        self.client.force_login(user)
+        session = SafetySession.objects.create(
+            user=user,
+            trip_type="walk",
+            destination="Main Library",
+            monitoring="balanced",
+        )
+        contact = Contact.objects.create(user=user, name="Priya Shah", phone="3125550198")
+        SessionContact.objects.create(session=session, contact=contact)
+        TripScore.objects.create(
+            session=session,
+            probability=0.21,
+            threshold=0.5,
+            anomaly=False,
+            route_deviation_miles=0.1,
+            stop_minutes=2,
+            eta_slip_minutes=0,
+            movement_mph=3,
+            model_name="logistic-regression-dev-v1",
+            explanation="The trip to Main Library is close to the planned route. The score is 0.21. You decide the next step.",
+        )
+        live = self.client.get(f"/sessions/{session.id}/")
+        self.assertNotContains(live, "AI summary")
+        session.status = "ended"
+        session.save(update_fields=["status"])
+        page = self.client.get(f"/sessions/{session.id}/")
+        self.assertContains(page, "View AI summary")
+        with patch.dict(os.environ, {"BYWAY_GROQ_API_KEY": ""}):
+            saved = self.client.post(f"/sessions/{session.id}/summary/")
+        self.assertRedirects(saved, f"/sessions/{session.id}/?summary=1")
+        session.refresh_from_db()
+        self.assertIn("Main Library", session.ai_summary)
+        self.assertIn("close to the planned route", session.ai_summary)
+        self.assertNotIn("3125550198", session.ai_summary)
+        shown = self.client.get(saved.url)
+        self.assertContains(shown, "close to the planned route")
+        self.assertContains(shown, "not sent to a contact")
+        self.assertNotContains(shown, "3125550198")
+
+    def test_an_ended_trip_shows_its_summary_without_a_profile_switch(self):
+        user = demo_user()
+        self.client.force_login(user)
+        profile = UserProfile.load(user)
+        profile.summary = "off"
+        profile.save()
+        session = SafetySession.objects.create(
+            user=user,
+            trip_type="walk",
+            destination="Main Library",
+            monitoring="balanced",
+            ai_summary="Walk to Main Library. This trip is still active.",
+            status="ended",
+        )
+        page = self.client.get(f"/sessions/{session.id}/")
+        self.assertContains(page, "This trip is still active.")
+        self.assertNotContains(page, "Review first")
+        self.assertNotContains(page, "AI summary is off")
 
     def test_a_long_stop_can_open_a_check_in(self):
         user = demo_user()
@@ -471,6 +550,7 @@ class OpenPlaceTests(TestCase):
         search.assert_not_called()
         self.assertContains(response, 'id="safe-find"')
         self.assertContains(response, "Finding places")
+        self.assertContains(response, 'id="safe-find-busy"')
         self.assertContains(response, 'id="safe-find-share" type="button" hidden')
         self.assertContains(response, "bywayLocate")
         home = self.client.get("/home/")
@@ -836,8 +916,11 @@ class GroupInviteTests(TestCase):
         )
         page = self.client.get(f"/sessions/{session.id}/")
         self.assertContains(page, "End session")
-        ended = self.client.post(f"/sessions/{session.id}/end/")
-        self.assertRedirects(ended, "/home/")
+        with patch.dict(os.environ, {"BYWAY_GROQ_API_KEY": ""}):
+            ended = self.client.post(f"/sessions/{session.id}/end/")
+        self.assertRedirects(ended, f"/sessions/{session.id}/?summary=1")
+        self.assertIn("Main Library", SafetySession.objects.get(pk=session.id).ai_summary)
+        self.assertIn("No audio was recorded.", SafetySession.objects.get(pk=session.id).ai_summary)
         session.refresh_from_db()
         self.assertEqual(session.status, "ended")
         self.assertFalse(session.marked_safe)
@@ -850,6 +933,134 @@ class GroupInviteTests(TestCase):
         review = self.client.get(f"/sessions/{session.id}/")
         self.assertContains(review, "Session ended")
         self.assertContains(review, "Location updates have stopped.")
+
+    def test_ending_a_trip_records_checkins_and_what_looked_unusual(self):
+        user = demo_user()
+        self.client.force_login(user)
+        session = SafetySession.objects.create(
+            user=user,
+            trip_type="walk",
+            destination="Main Library",
+            monitoring="balanced",
+        )
+        contact = Contact.objects.create(user=user, name="Priya Shah", phone="3125550198")
+        SessionContact.objects.create(session=session, contact=contact)
+        CheckIn.objects.create(
+            session=session,
+            number=1,
+            deadline=timezone.now(),
+            answered=False,
+            response="missed",
+        )
+        CheckIn.objects.create(
+            session=session,
+            number=2,
+            deadline=timezone.now(),
+            answered=True,
+            response="okay",
+        )
+        TripScore.objects.create(
+            session=session,
+            probability=0.86,
+            threshold=0.5,
+            anomaly=True,
+            route_deviation_miles=1.2,
+            stop_minutes=1,
+            eta_slip_minutes=20,
+            movement_mph=3,
+            model_name="logistic-regression-dev-v1",
+            explanation="You are about 1.2 miles off the route to Main Library.",
+        )
+        with patch.dict(os.environ, {"BYWAY_GROQ_API_KEY": ""}):
+            ended = self.client.post(f"/sessions/{session.id}/end/")
+        self.assertRedirects(ended, f"/sessions/{session.id}/?summary=1")
+        session.refresh_from_db()
+        self.assertIn("you did not answer", session.ai_summary)
+        self.assertIn("you said you were okay", session.ai_summary)
+        self.assertIn("off the route", session.ai_summary)
+        self.assertNotIn("3125550198", session.ai_summary)
+
+    def test_unsafe_mode_asks_for_a_trip_summary(self):
+        user = demo_user()
+        self.client.force_login(user)
+        session = SafetySession.objects.create(
+            user=user,
+            trip_type="walk",
+            destination="Main Library",
+            monitoring="balanced",
+        )
+        CheckIn.objects.create(
+            session=session,
+            number=1,
+            deadline=timezone.now() + timedelta(minutes=1),
+        )
+        sent = self.client.post(f"/sessions/{session.id}/answer/", {"response": "unsafe"})
+        self.assertRedirects(sent, f"/sessions/unsafe/?return_session={session.id}")
+        session.refresh_from_db()
+        self.assertTrue(session.unsafe_active)
+        self.assertTrue(session.recording)
+        self.assertEqual(session.checkins.get().response, "unsafe")
+        page = self.client.get(sent.url)
+        self.assertNotContains(page, "AI summary")
+        self.assertNotContains(page, "Writing a summary of this trip.")
+        self.assertContains(page, "MediaRecorder")
+        with patch.dict(os.environ, {"BYWAY_GROQ_API_KEY": ""}):
+            summary = self.client.post(
+                f"/sessions/{session.id}/summary/",
+                HTTP_X_REQUESTED_WITH="fetch",
+            )
+        self.assertEqual(summary.status_code, 200)
+        self.assertIn("you activated Unsafe Mode", summary.json()["summary"])
+        self.assertIn("Main Library", summary.json()["summary"])
+
+    def test_unsafe_mode_can_start_without_a_trip_and_the_timer_starts_now(self):
+        user = demo_user()
+        self.client.force_login(user)
+        trip = SafetySession.objects.create(
+            user=user,
+            trip_type="cycle",
+            destination="Rose Bowl Tavern",
+            monitoring="balanced",
+        )
+        started = self.client.get("/sessions/unsafe/start/")
+        record = SafetySession.objects.get(trip_type="unsafe")
+        self.assertRedirects(started, f"/sessions/unsafe/?return_session={record.id}")
+        self.assertTrue(record.recording)
+        self.assertTrue(record.unsafe_active)
+        self.assertLess(timezone.now() - record.recording_started_at, timedelta(minutes=1))
+        trip.refresh_from_db()
+        self.assertFalse(trip.recording)
+        self.assertFalse(trip.unsafe_active)
+        again = self.client.get("/sessions/unsafe/start/")
+        self.assertRedirects(again, f"/sessions/unsafe/?return_session={record.id}")
+        self.assertEqual(SafetySession.objects.filter(trip_type="unsafe").count(), 1)
+        page = self.client.get(again.url)
+        self.assertContains(page, "00:00")
+        self.assertContains(page, "Location saved in Byway")
+        self.assertContains(page, "MediaRecorder")
+        self.assertNotContains(page, "Sample timer")
+        saved = self.client.post(
+            f"/sessions/{record.id}/location/",
+            {"latitude": "40.11", "longitude": "-88.23", "accuracy": "12"},
+        )
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(record.fixes.count(), 1)
+        self.assertEqual(record.scores.count(), 0)
+        with patch.dict(os.environ, {"BYWAY_GROQ_API_KEY": ""}):
+            ended = self.client.post(f"/sessions/{record.id}/unsafe-end/")
+        self.assertRedirects(ended, "/trips/")
+        record.refresh_from_db()
+        self.assertEqual(record.status, "ended")
+        self.assertFalse(record.recording)
+        self.assertIn("on its own", record.ai_summary)
+        self.assertIn("1 point marks the way taken", record.ai_summary)
+        trips = self.client.get("/trips/")
+        self.assertContains(trips, "Unsafe Mode")
+        self.assertNotContains(trips, "Way taken")
+        self.assertNotContains(trips, "to Unsafe Mode")
+        detail = self.client.get(f"/sessions/{record.id}/record/")
+        self.assertContains(detail, "Way taken")
+        self.assertContains(detail, "on its own")
 
     def test_ending_a_group_outing_clears_it(self):
         user = demo_user()

@@ -3,7 +3,7 @@ from pathlib import Path
 
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
-from django.http import Http404, JsonResponse
+from django.http import FileResponse, Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -42,6 +42,7 @@ from trips.routing import (
     stored_steps,
 )
 from trips.safe_places import nearby_open_places
+from trips.summary import trip_summary
 
 TRIP_CHOICES = ("walk", "cycle", "transit", "rideshare")
 TRIP_LABELS = {
@@ -238,6 +239,7 @@ def _miss_checkin(session, checkin):
         return
     checkin.answered = False
     checkin.answered_at = timezone.now()
+    checkin.response = "missed"
     checkin.save()
     session.missed_checkins += 1
     session.save(update_fields=["missed_checkins"])
@@ -343,6 +345,25 @@ def _return_session(request):
     if owned.exists():
         return int(value)
     return None
+
+
+def _begin_unsafe(session):
+    fresh = not session.unsafe_active or session.recording_started_at is None
+    session.unsafe_active = True
+    session.recording = True
+    fields = ["unsafe_active", "recording"]
+    if fresh:
+        session.recording_started_at = timezone.now()
+        fields.append("recording_started_at")
+    session.save(update_fields=fields)
+
+
+def _store_summary(session, user):
+    if user is None:
+        return ""
+    session.ai_summary = trip_summary(session)
+    session.save(update_fields=["ai_summary"])
+    return session.ai_summary
 
 
 def _mark_safe(session):
@@ -531,6 +552,8 @@ def session_begin(request):
 @require_http_methods(["GET"])
 def session_live(request, session_id):
     session = _owned_session(session_id, request.user)
+    if session.trip_type == "unsafe" and session.status != "active":
+        return redirect("unsafe_record", session.id)
     if session.status == "active":
         _refresh_checkins(session)
         session.refresh_from_db()
@@ -576,6 +599,8 @@ def session_live(request, session_id):
             "page_title": _live_title(session, checkin),
             "pattern_note": _pattern_note(session),
             "share_names": share_names,
+            "summary_enabled": True,
+            "ai_summary": session.ai_summary,
         },
     )
 
@@ -806,16 +831,21 @@ def session_answer(request, session_id):
     nxt = request.POST.get("next", "")
     if nxt == "places" and session.safe_trip:
         return redirect("session_live", session.id)
+    choice = request.POST.get("response", "") or nxt
+    if choice not in {"okay", "monitor", "places", "unsafe"}:
+        choice = "okay"
     checkin = session.open_checkin()
     if checkin:
         checkin.answered = True
         checkin.answered_at = timezone.now()
+        checkin.response = choice
         checkin.save()
         session.missed_checkins = 0
         session.save(update_fields=["missed_checkins"])
-    if nxt == "places":
+    if choice == "places":
         return redirect(f"{reverse('safe_nearby')}?return_session={session.id}")
-    if nxt == "unsafe":
+    if choice == "unsafe":
+        _begin_unsafe(session)
         return redirect(f"{reverse('session_mode', args=['unsafe'])}?return_session={session.id}")
     return redirect("session_live", session.id)
 
@@ -858,6 +888,14 @@ def session_location(request, session_id):
     session.latitude = latitude
     session.longitude = longitude
     session.save(update_fields=["latitude", "longitude"])
+    if session.trip_type == "unsafe":
+        LocationFix.objects.create(
+            session=session,
+            latitude=latitude,
+            longitude=longitude,
+            accuracy_meters=accuracy_meters,
+        )
+        return JsonResponse({"ok": True, "ignored": False, "checkin": False, "route_ready": False})
     _refresh_shared_location(session)
     LocationFix.objects.create(
         session=session,
@@ -910,22 +948,42 @@ def session_safe(request, session_id):
 
 @login_required
 @require_http_methods(["POST"])
+def session_summary(request, session_id):
+    session = _owned_session(session_id, request.user)
+    fetched = request.headers.get("x-requested-with") == "fetch"
+    text = _store_summary(session, request.user)
+    if fetched:
+        return JsonResponse({"ok": True, "summary": text})
+    return redirect(f"{reverse('session_live', args=[session.id])}?summary=1")
+
+
+@login_required
+@require_http_methods(["POST"])
 def session_end(request, session_id):
     session = _session_or_404(session_id, request.user)
     session.status = "ended"
     session.recording = False
     session.unsafe_active = False
     session.save(update_fields=["status", "recording", "unsafe_active"])
-    return redirect("home")
+    _store_summary(session, request.user)
+    return redirect(f"{reverse('session_live', args=[session.id])}?summary=1")
 
 
 @login_required
 @require_http_methods(["POST"])
 def session_unsafe_end(request, session_id):
     session = _session_or_404(session_id, request.user)
+    standalone = session.trip_type == "unsafe"
     session.recording = False
     session.unsafe_active = False
-    session.save(update_fields=["recording", "unsafe_active"])
+    fields = ["recording", "unsafe_active"]
+    if standalone:
+        session.status = "ended"
+        fields.append("status")
+    session.save(update_fields=fields)
+    _store_summary(session, request.user)
+    if standalone:
+        return redirect("trips")
     return redirect("session_live", session.id)
 
 
@@ -933,7 +991,7 @@ def session_unsafe_end(request, session_id):
 @require_http_methods(["POST"])
 def session_recording(request, session_id):
     session = _session_or_404(session_id, request.user)
-    if not session.safe_trip or not session.recording:
+    if not session.recording:
         return JsonResponse({"ok": False}, status=409)
     upload = request.FILES.get("audio")
     if upload is None or upload.size == 0 or upload.size > 2_000_000:
@@ -947,6 +1005,44 @@ def session_recording(request, session_id):
             handle.write(chunk)
     TripAudio.objects.create(session=session, stored_name=stored_name)
     return JsonResponse({"ok": True})
+
+
+@login_required
+@require_http_methods(["GET"])
+def session_audio(request, session_id, audio_id):
+    session = _owned_session(session_id, request.user)
+    clip = get_object_or_404(TripAudio, pk=audio_id, session=session)
+    path = Path(settings.BASE_DIR) / "recordings" / clip.stored_name
+    if not path.is_file():
+        raise Http404
+    return FileResponse(path.open("rb"), content_type="audio/webm")
+
+
+@login_required
+@require_http_methods(["GET"])
+def unsafe_begin(request):
+    existing = (
+        SafetySession.objects.filter(
+            user=request.user,
+            trip_type="unsafe",
+            status="active",
+            unsafe_active=True,
+        )
+        .order_by("-id")
+        .first()
+    )
+    if existing is None:
+        existing = SafetySession.objects.create(
+            user=request.user,
+            trip_type="unsafe",
+            destination="Unsafe Mode",
+            monitoring=UserProfile.load(request.user).monitoring,
+            status="active",
+            recording=True,
+            unsafe_active=True,
+            recording_started_at=timezone.now(),
+        )
+    return redirect(f"{reverse('session_mode', args=['unsafe'])}?return_session={existing.id}")
 
 
 def _invited(request):
@@ -1021,7 +1117,7 @@ def _group_assignment(invited):
     roster = [{"name": "You", "initial": "Y"}]
     for person in invited:
         roster.append({"name": person["name"], "initial": person["name"][:1].upper()})
-    colors = ("#ff8a6a", "#7eb6ff", "#9d8cff")
+    colors = ("#1b5e52", "#3d5a80", "#8a6a4f")
     directions = ("top", "right", "left")
     offsets = ([0, -10], [12, 0], [-12, 0])
     members = []
@@ -1180,23 +1276,33 @@ def session_mode(request, mode):
         context["group_messages"] = _group_messages(request)
         context["group_message_error"] = request.session.pop("group_message_error", "")
     if mode == "unsafe":
-        raw = request.GET.get("return_session", "")
-        if raw.isdigit():
-            recording_session = SafetySession.objects.filter(
-                pk=int(raw),
-                user=request.user,
-                safe_trip=True,
-                unsafe_active=True,
-                status="active",
-            ).first()
-            if recording_session is not None:
-                names = [
-                    member.contact.name
-                    for member in recording_session.members.select_related("contact").order_by("contact_id")
-                ]
-                context["share_with"] = ", ".join(names) or "no one"
-                context["recording_session"] = recording_session
+        recording_session = _unsafe_target(request)
+        if recording_session is not None:
+            _begin_unsafe(recording_session)
+            names = [
+                member.contact.name
+                for member in recording_session.members.select_related("contact").order_by("contact_id")
+            ]
+            context["share_with"] = ", ".join(names)
+            context["recording_session"] = recording_session
+            context["summary_enabled"] = True
     return render(request, template, context)
+
+
+def _unsafe_target(request):
+    raw = request.GET.get("return_session", "")
+    if not raw.isdigit():
+        return None
+    session = SafetySession.objects.filter(
+        pk=int(raw),
+        user=request.user,
+        status="active",
+    ).first()
+    if session is None:
+        return None
+    if session.trip_type == "unsafe" or session.unsafe_active:
+        return session
+    return None
 
 
 @login_required
@@ -1279,7 +1385,7 @@ def contact_delete(request, contact_id):
 @login_required
 @require_http_methods(["GET"])
 def trip_list(request):
-    sessions = SafetySession.objects.filter(user=request.user)
+    sessions = SafetySession.objects.filter(user=request.user).exclude(trip_type="unsafe")
     trip_filter = request.GET.get("status", "all")
     if trip_filter == "active":
         visible = sessions.filter(status="active", escalated=False)
@@ -1288,14 +1394,41 @@ def trip_list(request):
     else:
         trip_filter = "all"
         visible = sessions
+    unsafe = SafetySession.objects.filter(user=request.user, trip_type="unsafe")
+    if trip_filter == "active":
+        unsafe = unsafe.filter(status="active")
+    elif trip_filter == "pinged":
+        unsafe = unsafe.none()
     return render(
         request,
         "trips/trips.html",
         {
-            "sessions": visible[:20],
+            "sessions": list(visible.order_by("-id")[:20]),
             "trip_filter": trip_filter,
             "trip_total": sessions.count(),
             "trip_pinged": sessions.filter(escalated=True).count(),
+            "unsafe_rows": list(unsafe.order_by("-created_at")[:8]),
+        },
+    )
+
+
+@login_required
+@require_http_methods(["GET"])
+def unsafe_record(request, session_id):
+    session = _owned_session(session_id, request.user)
+    if session.trip_type != "unsafe":
+        return redirect("session_live", session.id)
+    if session.status == "active" and session.unsafe_active:
+        return redirect(f"{reverse('session_mode', args=['unsafe'])}?return_session={session.id}")
+    points = [[fix.latitude, fix.longitude] for fix in session.fixes.all()]
+    return render(
+        request,
+        "trips/unsafe_record.html",
+        {
+            "session": session,
+            "points": points,
+            "clips": session.recordings.all(),
+            "page_title": "Unsafe Mode",
         },
     )
 

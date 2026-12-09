@@ -51,10 +51,11 @@
       <input type="hidden" name="place_longitude" id="safe-longitude">
       <button class="button" id="safe-go" type="submit" disabled>Take me there</button>
     </form>
-    <dialog class="prompt checkin-popup" id="safe-find" aria-labelledby="safe-find-title">
+    <dialog class="prompt checkin-popup" id="safe-find" aria-labelledby="safe-find-title" aria-busy="true">
       <h2 id="safe-find-title">Finding places</h2>
+      <div class="finder" id="safe-find-busy" role="status" aria-label="Looking nearby"></div>
       <p id="safe-find-note" hidden></p>
-      <button class="button" id="safe-find-share" type="button" hidden>Share my location</button>
+      <button class="button" id="safe-find-share" type="button" hidden>Allow location sharing</button>
     </dialog>
   </main>
 {% endblock %}

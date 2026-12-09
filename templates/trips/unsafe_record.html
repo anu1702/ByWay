@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block title %}{{ page_title }} · Byway{% endblock %}
+
+{% block head %}
+  <link rel="stylesheet" href="{% static 'vendor/leaflet/leaflet.css' %}">
+{% endblock %}
+
+{% block content %}
+  <main class="screen session">
+    <header class="trip-head">
+      <a class="back" href="{% url 'trips' %}" aria-label="Back to trips">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5 8 12l6.5 6.5 1.4-1.4L10.8 12l5.1-5.1-1.4-1.4Z"/></svg>
+      </a>
+      <div>
+        <h1>Unsafe Mode</h1>
+        <p class="trip-sub">{{ session.recording_started_at|default:session.created_at|date:"M j, g:i A" }} · {% if session.status == "active" %}In progress{% else %}Ended{% endif %}</p>
+      </div>
+      <span></span>
+    </header>
+    {{ points|json_script:"unsafe-path" }}
+    <div id="unsafe-map" class="unsafe-map" {% if not points %}hidden{% endif %}></div>
+    {% if points %}
+      <p class="fine">Way taken · {{ points|length }} location point{{ points|length|pluralize }}</p>
+    {% else %}
+      <p class="fine">Location was not available.</p>
+    {% endif %}
+    {% for clip in clips %}
+      <audio controls preload="none" src="{% url 'session_audio' session.id clip.id %}"></audio>
+    {% empty %}
+      <p class="fine">No recording was saved.</p>
+    {% endfor %}
+    {% if session.ai_summary %}
+      <section class="panel" id="ai-summary">
+        <h2>AI summary</h2>
+        <p class="summary-text">{{ session.ai_summary }}</p>
+        <p class="fine">Saved in Byway for you to review. It is not sent to a contact. A phone text is not sent.</p>
+      </section>
+    {% else %}
+      <p class="fine">The summary is written when you end Unsafe Mode.</p>
+    {% endif %}
+  </main>
+{% endblock %}
+
+{% block tabbar %}
+  {% include "partials/tabbar.html" with current="trips" %}
+{% endblock %}
+
+{% block scripts %}
+  {% if points %}
+    <script src="{% static 'vendor/leaflet/leaflet.js' %}"></script>
+    <script>
+      (function () {
+        var node = document.getElementById("unsafe-path");
+        var mapNode = document.getElementById("unsafe-map");
+        if (!node || !mapNode || !window.L) return;
+        var path = JSON.parse(node.textContent);
+        if (!path.length) return;
+        var map = L.map(mapNode, {zoomControl: true, fadeAnimation: false});
+        L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {maxZoom: 19}).addTo(map);
+        if (path.length === 1) {
+          L.circleMarker(path[0], {radius: 8, color: "#9b3048", fillColor: "#9b3048", fillOpacity: 1}).addTo(map);
+          map.setView(path[0], 16);
+          return;
+        }
+        var line = L.polyline(path, {color: "#9b3048", weight: 5}).addTo(map);
+        L.circleMarker(path[0], {radius: 7, color: "#13463d", fillColor: "#1b5e52", fillOpacity: 1, weight: 2}).addTo(map);
+        L.circleMarker(path[path.length - 1], {radius: 7, color: "#9b3048", fillColor: "#9b3048", fillOpacity: 1, weight: 2}).addTo(map);
+        map.fitBounds(line.getBounds(), {padding: [24, 24]});
+      })();
+    </script>
+  {% endif %}
+{% endblock %}

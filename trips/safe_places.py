@@ -1,5 +1,8 @@
 import json
+import math
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout, as_completed
 from urllib.error import URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -29,8 +32,6 @@ SHOP_KINDS = {
     "supermarket": "supermarket",
     "grocery": "grocery",
 }
-AMENITY_QUERY = "police|hospital|clinic|pharmacy|library|fire_station|fuel|restaurant|cafe|fast_food"
-SHOP_QUERY = "convenience|supermarket|grocery"
 ASSUMED_OPEN = {"police", "hospital", "fire_station"}
 MILE_COST = 80
 SEARCH_METERS = 4000
@@ -39,6 +40,9 @@ ENDPOINTS = (
     "https://overpass.openstreetmap.fr/api/interpreter",
     "https://overpass-api.de/api/interpreter",
 )
+SEARCH_TIMEOUT = 5
+_CACHE = {}
+_CACHE_SECONDS = 600
 DAY_INDEX = {"Mo": 0, "Tu": 1, "We": 2, "Th": 3, "Fr": 4, "Sa": 5, "Su": 6}
 DAY_SPLIT = re.compile(r",\s*(?=(?:Mo|Tu|We|Th|Fr|Sa|Su)\b)")
 DAY_RULE = re.compile(
@@ -78,11 +82,37 @@ def places_from_elements(elements, latitude, longitude, moment):
     return _best(found)
 
 
+def _recall(key):
+    cached = _CACHE.get(key)
+    if not cached:
+        return None
+    saved, ttl, result = cached
+    if time.monotonic() - saved > ttl:
+        return None
+    return result
+
+
+def _remember(key, result):
+    ttl = _CACHE_SECONDS if result["places"] and not result["fallback"] else 60
+    _CACHE[key] = (time.monotonic(), ttl, result)
+
+
 def nearby_open_places(latitude, longitude, moment):
+    key = (round(float(latitude), 3), round(float(longitude), 3))
+    cached = _recall(key)
+    if cached is not None:
+        return cached
+    places = _from_nominatim(latitude, longitude)
+    if places:
+        result = {"places": _best(places), "fallback": False}
+        _remember(key, result)
+        return result
     elements = _overpass(latitude, longitude)
     if elements is None:
         if haversine_miles((latitude, longitude), CAMPUS) > 15:
-            return {"places": [], "fallback": True}
+            result = {"places": [], "fallback": True}
+            _remember(key, result)
+            return result
         from trips.views import PLACES
 
         backup = []
@@ -100,34 +130,117 @@ def nearby_open_places(latitude, longitude, moment):
             miles = haversine_miles((latitude, longitude), (place["latitude"], place["longitude"]))
             weight, label = CATEGORIES[kind]
             backup.append(_row(place["name"], label, kind, place["latitude"], place["longitude"], miles, weight, assumed))
-        return {"places": _best(backup), "fallback": True}
-    return {"places": places_from_elements(elements, latitude, longitude, moment), "fallback": False}
+        result = {"places": _best(backup), "fallback": True}
+        _remember(key, result)
+        return result
+    result = {"places": places_from_elements(elements, latitude, longitude, moment), "fallback": False}
+    _remember(key, result)
+    return result
+
+
+def _from_nominatim(latitude, longitude):
+    """Nearby places from Nominatim. It answers in about a second. It does not include opening hours."""
+    dlat = SEARCH_METERS / 111320
+    dlon = dlat / max(math.cos(math.radians(latitude)), 0.2)
+    viewbox = f"{longitude - dlon},{latitude + dlat},{longitude + dlon},{latitude - dlat}"
+    pool = ThreadPoolExecutor(max_workers=6)
+    found = []
+    try:
+        futures = [pool.submit(_fetch_nominatim, kind, viewbox) for kind in CATEGORIES]
+        try:
+            for future in as_completed(futures, timeout=4):
+                try:
+                    kind, payload = future.result()
+                except (URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError):
+                    continue
+                for item in payload:
+                    place = _place_from_nominatim(item, kind, latitude, longitude)
+                    if place is not None:
+                        found.append(place)
+        except FuturesTimeout:
+            pass
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    return found
+
+
+def _fetch_nominatim(kind, viewbox):
+    params = urlencode(
+        {"format": "jsonv2", "q": f"[{kind}]", "viewbox": viewbox, "bounded": 1, "limit": 6}
+    )
+    request = Request(
+        "https://nominatim.openstreetmap.org/search?" + params,
+        headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+    )
+    with urlopen(request, timeout=4, context=_context()) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+    if not isinstance(payload, list):
+        return kind, []
+    return kind, payload
+
+
+def _place_from_nominatim(item, kind, latitude, longitude):
+    if not isinstance(item, dict):
+        return None
+    result_kind = item.get("type") if item.get("type") in CATEGORIES else kind
+    if result_kind not in CATEGORIES:
+        return None
+    name = (item.get("name") or "").strip()
+    if not name:
+        return None
+    try:
+        point = (float(item["lat"]), float(item["lon"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+    miles = haversine_miles((latitude, longitude), point)
+    if miles > SEARCH_METERS / 1609.34:
+        return None
+    weight, label = CATEGORIES[result_kind]
+    assumed = result_kind in ASSUMED_OPEN
+    return _row(name, label, result_kind, point[0], point[1], miles, weight, assumed)
+
+
+def _overpass_query(latitude, longitude):
+    lines = []
+    for kind in CATEGORIES:
+        if kind in SHOP_KINDS:
+            lines.append(f'  nwr["shop"="{kind}"](around:{SEARCH_METERS},{latitude},{longitude});')
+        else:
+            lines.append(f'  nwr["amenity"="{kind}"](around:{SEARCH_METERS},{latitude},{longitude});')
+    return "[out:json][timeout:" + str(SEARCH_TIMEOUT) + "];\n(\n" + "\n".join(lines) + "\n);\nout center tags;\n"
+
+
+def _fetch_overpass(endpoint, data):
+    request = Request(
+        endpoint,
+        data=data,
+        headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+    )
+    with urlopen(request, timeout=SEARCH_TIMEOUT, context=_context()) as response:
+        payload = json.loads(response.read().decode("utf-8"))
+    elements = payload.get("elements") if isinstance(payload, dict) else None
+    if isinstance(elements, list):
+        return elements
+    return None
 
 
 def _overpass(latitude, longitude):
-    query = f"""
-[out:json][timeout:20];
-(
-  nwr["amenity"~"^({AMENITY_QUERY})$"](around:{SEARCH_METERS},{latitude},{longitude});
-  nwr["shop"~"^({SHOP_QUERY})$"](around:{SEARCH_METERS},{latitude},{longitude});
-);
-out center tags;
-"""
-    data = urlencode({"data": query}).encode()
-    for endpoint in ENDPOINTS:
-        request = Request(
-            endpoint,
-            data=data,
-            headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
-        )
+    data = urlencode({"data": _overpass_query(latitude, longitude)}).encode()
+    pool = ThreadPoolExecutor(max_workers=len(ENDPOINTS))
+    try:
+        futures = [pool.submit(_fetch_overpass, endpoint, data) for endpoint in ENDPOINTS]
         try:
-            with urlopen(request, timeout=20, context=_context()) as response:
-                payload = json.loads(response.read().decode("utf-8"))
-        except (URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError):
-            continue
-        elements = payload.get("elements") if isinstance(payload, dict) else None
-        if isinstance(elements, list):
-            return elements
+            for future in as_completed(futures, timeout=SEARCH_TIMEOUT):
+                try:
+                    elements = future.result()
+                except (URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError):
+                    continue
+                if elements:
+                    return elements
+        except FuturesTimeout:
+            return None
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
     return None
 
 

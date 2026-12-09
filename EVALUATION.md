@@ -27,3 +27,7 @@ Before: a 25-minute stop with no route kept lateness at 0 and scored 0.4455. Cau
 Modification: when no route is available and the stop is at least 20 minutes, that stop is copied into lateness before scoring.
 
 After: the same stop scores about 0.9217 and Balanced checks in. An 8-minute stop copied the same way scores about 0.2294 and stays on track at every level, so a short pause does not become a check-in. `trips.tests.MonitorTests.test_a_long_stop_without_a_route_counts_as_late` locks the 25-minute case.
+
+## Trip summary
+
+The five tests above measure the check-in score. The trip summary is a separate Groq recap written when a planned trip ends. It is not one of these five tests, and this file does not give it a quality score. The workflow is in `README_AI.md`.

@@ -1,12 +1,12 @@
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
 export const colors = {
-  bg: "#120e16",
-  card: "#2a2132",
-  ink: "#f6f0f4",
-  muted: "#c4b3be",
-  coral: "#ff8a6a",
-  line: "#463646",
+  bg: "#f7f6f3",
+  card: "#ffffff",
+  ink: "#1c211e",
+  muted: "#5e675f",
+  coral: "#1b5e52",
+  line: "#e3e0d8",
 };
 
 export function Screen({ children }) {
@@ -78,7 +78,7 @@ const styles = StyleSheet.create({
   },
   ghost: { backgroundColor: colors.card, borderWidth: 1, borderColor: colors.line },
   disabled: { opacity: 0.5 },
-  buttonText: { color: "#2a1210", fontWeight: "700", fontSize: 16 },
+  buttonText: { color: "#ffffff", fontWeight: "700", fontSize: 16 },
   ghostText: { color: colors.ink },
   card: { backgroundColor: colors.card, borderRadius: 18, padding: 16, gap: 6 },
   cardTitle: { color: colors.ink, fontSize: 18, fontWeight: "700" },
