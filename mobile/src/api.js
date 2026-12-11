@@ -1,8 +1,8 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { Platform } from "react-native";
 
-const HOST = Platform.OS === "android" ? "10.0.2.2" : "127.0.0.1";
-export const API_BASE = `http://${HOST}:8001`;
+// An iPad or iPhone cannot reach 127.0.0.1 on this computer.
+// The installed app uses the deployed Django site.
+export const API_BASE = "https://byway-7d03.onrender.com";
 const TOKEN_KEY = "byway-token";
 
 export async function getToken() {

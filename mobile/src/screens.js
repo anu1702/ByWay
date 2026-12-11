@@ -3,7 +3,20 @@ import { FlatList, Pressable, ScrollView, Text, View } from "react-native";
 import * as Location from "expo-location";
 
 import { api, setToken } from "./api";
-import { Button, Card, Field, Muted, Screen, Title, colors } from "./ui";
+import { Brand, Button, Card, ChoiceGrid, Field, Headline, Hello, HeroCard, MonitorRow, Muted, QuietCard, Screen, TabBar, Title, colors } from "./ui";
+
+function appTabs(navigation, current) {
+  return (
+    <TabBar
+      current={current}
+      onHome={() => navigation.navigate("Home")}
+      onTrips={() => navigation.navigate("Trips")}
+      onStart={() => navigation.navigate("Start")}
+      onContacts={() => navigation.navigate("Contacts")}
+      onProfile={() => navigation.navigate("Profile")}
+    />
+  );
+}
 
 function ErrorLine({ error }) {
   if (!error) return null;
@@ -32,14 +45,24 @@ export function LoginScreen({ navigation, onSignedIn }) {
 
   return (
     <Screen>
-      <Title>Byway</Title>
-      <Muted>A companion who checks on the trip. The Django app stays on the website.</Muted>
-      <Field value={username} onChangeText={setUsername} placeholder="Username" />
-      <Field value={password} onChangeText={setPassword} placeholder="Password" secureTextEntry />
-      <ErrorLine error={error} />
-      <Button label="Sign in" disabled={busy} onPress={() => signIn({ username, password })} />
-      <Button label="Use demo mode" ghost disabled={busy} onPress={() => signIn({ demo: true })} />
-      <Button label="Create an account" ghost onPress={() => navigation.navigate("Register")} />
+      <View style={{ flex: 1, justifyContent: "center" }}>
+        <View style={{ width: "100%", maxWidth: 520, alignSelf: "center", gap: 12 }}>
+          <Brand />
+          <View style={{ marginTop: 28, marginBottom: 8, gap: 10 }}>
+            <Title>Your trip, monitored on your terms.</Title>
+            <Muted>Start a safety session, keep the route, and get a check-in when the trip changes.</Muted>
+          </View>
+          <Field value={username} onChangeText={setUsername} placeholder="Username" />
+          <Field value={password} onChangeText={setPassword} placeholder="Password" secureTextEntry />
+          <ErrorLine error={error} />
+          <Button label="Sign in" disabled={busy} onPress={() => signIn({ username, password })} />
+          <Button label="Use demo mode" ghost disabled={busy} onPress={() => signIn({ demo: true })} />
+          <Pressable onPress={() => navigation.navigate("Register")}>
+            <Text style={{ color: colors.ink, fontWeight: "700", textAlign: "center" }}>Create an account</Text>
+          </Pressable>
+          <Muted>Location stays off until you allow it for a session. Byway does not contact emergency services.</Muted>
+        </View>
+      </View>
     </Screen>
   );
 }
@@ -72,38 +95,40 @@ export function RegisterScreen({ navigation, onSignedIn }) {
   );
 }
 
-export function HomeScreen({ navigation, account, onSignedOut }) {
+export function HomeScreen({ navigation, account }) {
   return (
-    <Screen>
-      <Title>Hi, {account.name}</Title>
-      <Muted>Same trips, check-ins, and safe places as the Django app.</Muted>
-      <Card
-        title="Start a Safety Session"
-        body="Walk, cycle, transit, or rideshare."
-        onPress={() => navigation.navigate("Start")}
-      />
-      <Card
-        title="Take me somewhere safe"
-        body="Open places near you."
-        onPress={() => navigation.navigate("Safe")}
-      />
-      <Card
-        title="Group Mode"
-        body="Leave together. Ready spots, not live locations."
-        onPress={() => navigation.navigate("Group")}
-      />
-      <Card title="Contacts" body="People Byway can share a trip with." onPress={() => navigation.navigate("Contacts")} />
-      {account.active_session ? (
-        <Button label="Continue the open trip" onPress={() => navigation.navigate("Live", { sessionId: account.active_session })} />
-      ) : null}
-      <Button
-        label="Sign out"
-        ghost
-        onPress={async () => {
-          await setToken(null);
-          onSignedOut();
-        }}
-      />
+    <Screen footer={appTabs(navigation, "home")}>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 14, paddingBottom: 12 }} showsVerticalScrollIndicator={false}>
+        <Brand />
+        <Hello>Hi, {account.name}</Hello>
+        <Headline>How can we keep you safe today?</Headline>
+        <HeroCard
+          title="Start a Safety Session"
+          body="Walk, cycle, transit, or rideshare"
+          onPress={() => navigation.navigate("Start")}
+        />
+        <QuietCard
+          icon="pin"
+          title="Take me somewhere safe"
+          body="Open places near you"
+          onPress={() => navigation.navigate("Safe")}
+        />
+        <QuietCard
+          icon="people"
+          title="Group Mode"
+          body="Stay together and look out for each other"
+          onPress={() => navigation.navigate("Group")}
+        />
+        <QuietCard
+          icon="doc"
+          title="My Trips & Incidents"
+          body="View past sessions and reports"
+          onPress={() => navigation.navigate("Trips")}
+        />
+        {account.active_session ? (
+          <Button label="Continue the open trip" onPress={() => navigation.navigate("Live", { sessionId: account.active_session })} />
+        ) : null}
+      </ScrollView>
     </Screen>
   );
 }
@@ -116,24 +141,7 @@ const TYPES = [
 ];
 
 function ChoiceRow({ options, value, onChange }) {
-  return (
-    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-      {options.map(([id, label]) => (
-        <Pressable
-          key={id}
-          onPress={() => onChange(id)}
-          style={{
-            paddingVertical: 10,
-            paddingHorizontal: 14,
-            borderRadius: 14,
-            backgroundColor: value === id ? colors.coral : colors.card,
-          }}
-        >
-          <Text style={{ color: value === id ? "#2a1210" : colors.ink, fontWeight: "700" }}>{label}</Text>
-        </Pressable>
-      ))}
-    </View>
-  );
+  return <ChoiceGrid options={options} value={value} onChange={onChange} />;
 }
 
 export function StartScreen({ navigation }) {
@@ -424,7 +432,7 @@ export function LiveScreen({ route, navigation }) {
   );
 }
 
-export function ContactsScreen() {
+export function ContactsScreen({ navigation }) {
   const [contacts, setContacts] = useState([]);
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
@@ -452,7 +460,7 @@ export function ContactsScreen() {
   }
 
   return (
-    <Screen>
+    <Screen footer={appTabs(navigation, "contacts")}>
       <Title>Contacts</Title>
       <Field value={name} onChangeText={setName} placeholder="Name" />
       <Field value={phone} onChangeText={setPhone} placeholder="Phone" />
@@ -517,6 +525,149 @@ export function GroupScreen() {
         ) : (
           <Muted>Invite someone to open the outing.</Muted>
         )}
+      </ScrollView>
+    </Screen>
+  );
+}
+
+export function TripsScreen({ navigation }) {
+  const [filter, setFilter] = useState("all");
+  const [data, setData] = useState(null);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let stopped = false;
+    setError("");
+    api(`/api/trips/?status=${filter}`)
+      .then((next) => {
+        if (!stopped) setData(next);
+      })
+      .catch((err) => {
+        if (!stopped) setError(err.message);
+      });
+    return () => {
+      stopped = true;
+    };
+  }, [filter]);
+
+  const rows = [...((data && data.unsafe) || []), ...((data && data.trips) || [])];
+
+  return (
+    <Screen footer={appTabs(navigation, "trips")}>
+      <Title>My Trips</Title>
+      <Muted>
+        {data ? `${data.total} saved · ${data.pinged} pinged` : "Saved sessions"}
+      </Muted>
+      <View style={{ flexDirection: "row", gap: 8 }}>
+        {[
+          ["all", "All"],
+          ["active", "Active"],
+          ["pinged", "Pinged"],
+        ].map(([id, label]) => (
+          <Pressable key={id} onPress={() => setFilter(id)} style={{ paddingVertical: 8, paddingHorizontal: 4 }}>
+            <Text style={{ color: filter === id ? colors.coral : colors.muted, fontWeight: "700" }}>{label}</Text>
+          </Pressable>
+        ))}
+      </View>
+      <ErrorLine error={error} />
+      <FlatList
+        data={rows}
+        keyExtractor={(item) => `${item.unsafe_mode ? "u" : "t"}-${item.id}`}
+        contentContainerStyle={{ gap: 12, paddingBottom: 24 }}
+        renderItem={({ item }) => (
+          <Card
+            title={`${item.when} · ${item.trip_label}`}
+            body={`${item.state} · ${item.destination}`}
+            onPress={() => navigation.navigate("Live", { sessionId: item.id })}
+          />
+        )}
+      />
+    </Screen>
+  );
+}
+
+export function ProfileScreen({ navigation, onSignedOut }) {
+  const [profile, setProfile] = useState(null);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+
+  useEffect(() => {
+    api("/api/profile/")
+      .then(setProfile)
+      .catch((err) => setError(err.message));
+  }, []);
+
+  async function save(next) {
+    setSaved(false);
+    setError("");
+    try {
+      setProfile(await api("/api/profile/", { method: "POST", body: next }));
+      setSaved(true);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  return (
+    <Screen footer={appTabs(navigation, "profile")}>
+      <ScrollView contentContainerStyle={{ gap: 14, paddingBottom: 24 }} showsVerticalScrollIndicator={false}>
+        <Title>Profile</Title>
+        {profile ? (
+          <>
+            <Text style={{ color: colors.ink, fontSize: 22, fontWeight: "700" }}>{profile.name}</Text>
+            <Muted>Signed in as {profile.username}.</Muted>
+            <Muted>Monitoring sensitivity</Muted>
+            <MonitorRow
+              options={[
+                ["cautious", "Cautious"],
+                ["balanced", "Balanced"],
+                ["calm", "Calm"],
+              ]}
+              value={profile.monitoring}
+              onChange={(monitoring) => save({ ...profile, monitoring })}
+            />
+            <Muted>Audio retention</Muted>
+            <MonitorRow
+              options={[
+                ["1", "1 day"],
+                ["7", "7 days"],
+                ["keep", "Until I delete"],
+              ]}
+              value={profile.audio}
+              onChange={(audio) => save({ ...profile, audio })}
+            />
+            <Muted>Location retention</Muted>
+            <MonitorRow
+              options={[
+                ["7", "7 days"],
+                ["30", "30 days"],
+                ["keep", "Until I delete"],
+              ]}
+              value={profile.location}
+              onChange={(location) => save({ ...profile, location })}
+            />
+            <Muted>Auto escalation</Muted>
+            <MonitorRow
+              options={[
+                ["contacts", "Contacts only"],
+                ["ask", "Ask me"],
+                ["off", "Off"],
+              ]}
+              value={profile.escalation}
+              onChange={(escalation) => save({ ...profile, escalation })}
+            />
+          </>
+        ) : null}
+        {saved ? <Muted>Preferences saved for this account.</Muted> : null}
+        <ErrorLine error={error} />
+        <Button
+          label="Log out"
+          ghost
+          onPress={async () => {
+            await setToken(null);
+            onSignedOut();
+          }}
+        />
       </ScrollView>
     </Screen>
   );

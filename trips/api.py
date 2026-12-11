@@ -515,3 +515,81 @@ def api_group(request):
             "note": "Each person is placed at a ready spot. These are not live locations. A phone text is not sent.",
         }
     )
+
+
+def _trip_state(session):
+    if session.marked_safe:
+        return "Marked safe"
+    if session.escalated:
+        return "Contacts pinged"
+    if session.status == "active":
+        return "Active"
+    return "Ended"
+
+
+def _trip_row(session):
+    return {
+        "id": session.id,
+        "destination": session.destination,
+        "trip_type": session.trip_type,
+        "trip_label": "Unsafe Mode" if session.trip_type == "unsafe" else TRIP_LABELS.get(session.trip_type, "Walk"),
+        "when": timezone.localtime(session.created_at).strftime("%b %-d"),
+        "state": "In progress" if session.trip_type == "unsafe" and session.status == "active" else _trip_state(session),
+        "unsafe_mode": session.trip_type == "unsafe",
+    }
+
+
+@_auth
+@require_http_methods(["GET"])
+def api_trips(request):
+    status = request.GET.get("status", "all")
+    sessions = SafetySession.objects.filter(user=request.user).exclude(trip_type="unsafe")
+    unsafe = SafetySession.objects.filter(user=request.user, trip_type="unsafe")
+    if status == "active":
+        sessions = sessions.filter(status="active", escalated=False)
+        unsafe = unsafe.filter(status="active")
+    elif status == "pinged":
+        sessions = sessions.filter(escalated=True)
+        unsafe = unsafe.none()
+    else:
+        status = "all"
+    return JsonResponse(
+        {
+            "filter": status,
+            "total": SafetySession.objects.filter(user=request.user).exclude(trip_type="unsafe").count(),
+            "pinged": SafetySession.objects.filter(user=request.user, escalated=True).exclude(trip_type="unsafe").count(),
+            "trips": [_trip_row(session) for session in sessions.order_by("-id")[:20]],
+            "unsafe": [_trip_row(session) for session in unsafe.order_by("-created_at")[:8]],
+        }
+    )
+
+
+@_auth
+@require_http_methods(["GET", "POST"])
+def api_profile(request):
+    profile = UserProfile.load(request.user)
+    if request.method == "POST":
+        data = _json(request) or {}
+        monitoring = str(data.get("monitoring") or profile.monitoring)
+        audio = str(data.get("audio") or profile.audio)
+        location = str(data.get("location") or profile.location)
+        escalation = str(data.get("escalation") or profile.escalation)
+        if monitoring in {"cautious", "balanced", "calm"}:
+            profile.monitoring = monitoring
+        if audio in {"1", "7", "keep"}:
+            profile.audio = audio
+        if location in {"7", "30", "keep"}:
+            profile.location = location
+        if escalation in {"contacts", "ask", "off"}:
+            profile.escalation = escalation
+        profile.save()
+    return JsonResponse(
+        {
+            "name": request.user.first_name or request.user.username,
+            "username": request.user.username,
+            "monitoring": profile.monitoring,
+            "audio": profile.audio,
+            "location": profile.location,
+            "escalation": profile.escalation,
+        }
+    )

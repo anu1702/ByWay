@@ -11,3 +11,4 @@ staticfiles/
 recordings/
 mobile/node_modules/
 mobile/.expo/
+mobile/ios/

@@ -16,4 +16,6 @@ urlpatterns = [
     path("sessions/<int:session_id>/end/", api.api_session_end, name="api_session_end"),
     path("sessions/<int:session_id>/unsafe-end/", api.api_session_unsafe_end, name="api_session_unsafe_end"),
     path("group/", api.api_group, name="api_group"),
+    path("trips/", api.api_trips, name="api_trips"),
+    path("profile/", api.api_profile, name="api_profile"),
 ]

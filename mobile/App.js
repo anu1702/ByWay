@@ -2,6 +2,7 @@ import { DefaultTheme, NavigationContainer } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { useEffect, useState } from "react";
 import { ActivityIndicator, View } from "react-native";
+import { SafeAreaProvider } from "react-native-safe-area-context";
 
 import { api, getToken, setToken } from "./src/api";
 import {
@@ -10,17 +11,19 @@ import {
   HomeScreen,
   LiveScreen,
   LoginScreen,
+  ProfileScreen,
   RegisterScreen,
   SafeScreen,
   StartScreen,
+  TripsScreen,
 } from "./src/screens";
-import { colors } from "./src/ui";
+import { EmergencyRow, Phone, Stage, colors } from "./src/ui";
 
 const Stack = createNativeStackNavigator();
 
 const theme = {
   ...DefaultTheme,
-  colors: { ...DefaultTheme.colors, background: colors.bg, card: colors.bg, text: colors.ink, primary: colors.coral },
+  colors: { ...DefaultTheme.colors, background: colors.phone, card: colors.phone, text: colors.ink, primary: colors.coral },
 };
 
 export default function App() {
@@ -46,31 +49,47 @@ export default function App() {
 
   if (!ready) {
     return (
-      <View style={{ flex: 1, backgroundColor: colors.bg, alignItems: "center", justifyContent: "center" }}>
-        <ActivityIndicator color={colors.coral} />
-      </View>
+      <SafeAreaProvider>
+        <Stage>
+          <Phone>
+            <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
+              <ActivityIndicator color={colors.coral} />
+            </View>
+          </Phone>
+        </Stage>
+      </SafeAreaProvider>
     );
   }
 
   return (
-    <NavigationContainer theme={theme}>
+    <SafeAreaProvider>
+      <Stage>
+        <Phone>
+          <EmergencyRow />
+          <View style={{ flex: 1 }}>
+          <NavigationContainer theme={theme}>
       <Stack.Navigator
         screenOptions={{
-          headerStyle: { backgroundColor: colors.bg },
+          headerStyle: { backgroundColor: colors.phone },
           headerTintColor: colors.ink,
-          contentStyle: { backgroundColor: colors.bg },
+          headerShadowVisible: false,
+          contentStyle: { backgroundColor: colors.phone },
         }}
       >
         {account ? (
           <>
-            <Stack.Screen name="Home" options={{ title: "Byway" }}>
+            <Stack.Screen name="Home" options={{ headerShown: false }}>
               {(props) => <HomeScreen {...props} account={account} onSignedOut={() => setAccount(null)} />}
+            </Stack.Screen>
+            <Stack.Screen name="Trips" component={TripsScreen} options={{ headerShown: false }} />
+            <Stack.Screen name="Profile" options={{ headerShown: false }}>
+              {(props) => <ProfileScreen {...props} onSignedOut={() => setAccount(null)} />}
             </Stack.Screen>
             <Stack.Screen name="Start" component={StartScreen} options={{ title: "Start a session" }} />
             <Stack.Screen name="Safe" component={SafeScreen} options={{ title: "Somewhere safe" }} />
             <Stack.Screen name="Live" component={LiveScreen} options={{ title: "Your trip" }} />
             <Stack.Screen name="Group" component={GroupScreen} options={{ title: "Group Mode" }} />
-            <Stack.Screen name="Contacts" component={ContactsScreen} options={{ title: "Contacts" }} />
+            <Stack.Screen name="Contacts" component={ContactsScreen} options={{ headerShown: false }} />
           </>
         ) : (
           <>
@@ -83,6 +102,10 @@ export default function App() {
           </>
         )}
       </Stack.Navigator>
-    </NavigationContainer>
+          </NavigationContainer>
+          </View>
+        </Phone>
+      </Stage>
+    </SafeAreaProvider>
   );
 }

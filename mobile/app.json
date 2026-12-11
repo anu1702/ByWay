@@ -15,6 +15,7 @@
       ]
     ],
     "ios": {
+      "bundleIdentifier": "com.anushkagosavi.byway",
       "supportsTablet": true,
       "infoPlist": {
         "NSLocationWhenInUseUsageDescription": "Byway uses your location while a safety session is open."
