@@ -315,7 +315,8 @@ export function LiveScreen({ route, navigation }) {
   async function refresh() {
     const next = await api(`/api/sessions/${sessionId}/`);
     setSession(next);
-    if (next.unsafe_active) setUnsafe(true);
+    if (next.unsafe_active || next.trip_type === "unsafe") setUnsafe(true);
+    return next;
   }
 
   useEffect(() => {
@@ -324,7 +325,8 @@ export function LiveScreen({ route, navigation }) {
     let stopped = false;
     (async () => {
       try {
-        await refresh();
+        const current = await refresh();
+        if (stopped || !current || current.status !== "active") return;
         const permission = await Location.requestForegroundPermissionsAsync();
         if (!permission.granted || stopped) return;
         watch = await Location.watchPositionAsync(
@@ -388,14 +390,14 @@ export function LiveScreen({ route, navigation }) {
     <Screen>
       <ScrollView contentContainerStyle={{ gap: 12 }}>
         <TripMap
-          route={session.route}
+          route={session.trip_type === "unsafe" ? session.path || session.route : session.route}
           you={
             session.latitude != null
               ? { latitude: session.latitude, longitude: session.longitude }
               : null
           }
           destination={
-            session.destination_latitude != null
+            session.trip_type !== "unsafe" && session.destination_latitude != null
               ? {
                   latitude: session.destination_latitude,
                   longitude: session.destination_longitude,
@@ -403,11 +405,14 @@ export function LiveScreen({ route, navigation }) {
                 }
               : null
           }
-          color={session.unsafe_active ? "#9b3048" : "#1b5e52"}
+          color={session.trip_type === "unsafe" || session.unsafe_active ? "#9b3048" : "#1b5e52"}
         />
-        <Title>{session.destination}</Title>
+        <Title>{session.trip_type === "unsafe" ? "Unsafe Mode" : session.destination}</Title>
         <Muted>
-          {session.trip_label} · {session.monitoring}. Location is used only while this screen is open.
+          {session.status !== "active" ? "Ended. " : ""}
+          {session.trip_type === "unsafe"
+            ? "This was not a planned trip. The saved path is on the map."
+            : `${session.trip_label} · ${session.monitoring}. Location is used only while this screen is open.`}
         </Muted>
         {session.summary ? <Muted>{session.summary}</Muted> : null}
         {session.score ? (
@@ -445,7 +450,7 @@ export function LiveScreen({ route, navigation }) {
             />
           </View>
         ) : null}
-        <Button label="End session" ghost onPress={end} />
+        {session.status === "active" ? <Button label="End session" ghost onPress={end} /> : null}
       </ScrollView>
     </Screen>
   );

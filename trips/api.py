@@ -147,7 +147,7 @@ def _share_names(session):
 
 
 def _session_row(session):
-    if session.status == "active":
+    if session.status == "active" and session.trip_type != "unsafe":
         _refresh_checkins(session)
         session.refresh_from_db()
         if session.destination_latitude is None:
@@ -157,7 +157,7 @@ def _session_row(session):
         "id": session.id,
         "destination": session.destination,
         "trip_type": session.trip_type,
-        "trip_label": TRIP_LABELS.get(session.trip_type, "Walk"),
+        "trip_label": "Unsafe Mode" if session.trip_type == "unsafe" else TRIP_LABELS.get(session.trip_type, "Walk"),
         "monitoring": session.monitoring,
         "status": session.status,
         "safe_trip": session.safe_trip,
@@ -171,6 +171,7 @@ def _session_row(session):
         "score": _score_row(session),
         "share_names": _share_names(session),
         "route": stored_route(session),
+        "path": [[fix.latitude, fix.longitude] for fix in session.fixes.all()[:400]],
         "steps": stored_steps(session),
         "summary": route_summary(session),
         "ai_summary": session.ai_summary,
@@ -402,7 +403,9 @@ def api_session(request, session_id):
 @_auth
 @require_http_methods(["POST"])
 def api_session_location(request, session_id):
-    session = _session_or_404(session_id, request.user)
+    session = SafetySession.objects.filter(pk=session_id, user=request.user).first()
+    if session is None:
+        return JsonResponse({"error": "That trip was not found."}, status=404)
     data = _json(request) or {}
     try:
         latitude = float(data.get("latitude"))
@@ -411,11 +414,28 @@ def api_session_location(request, session_id):
         accuracy_meters = float(accuracy) if accuracy not in {None, ""} else None
     except (TypeError, ValueError):
         return JsonResponse({"ok": False, "error": "Location must be a number."}, status=400)
+    if session.status != "active":
+        payload = _session_row(session)
+        payload["ok"] = True
+        payload["ignored"] = True
+        return JsonResponse(payload)
     if accuracy_meters is not None and accuracy_meters > 100:
         return JsonResponse({"ok": True, "ignored": True, "session": _session_row(session)})
     session.latitude = latitude
     session.longitude = longitude
     session.save(update_fields=["latitude", "longitude"])
+    if session.trip_type == "unsafe":
+        LocationFix.objects.create(
+            session=session,
+            latitude=latitude,
+            longitude=longitude,
+            accuracy_meters=accuracy_meters,
+        )
+        payload = _session_row(session)
+        payload["ok"] = True
+        payload["ignored"] = False
+        payload["checkin_opened"] = False
+        return JsonResponse(payload)
     _refresh_shared_location(session)
     LocationFix.objects.create(
         session=session,
