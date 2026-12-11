@@ -44,9 +44,11 @@ function cameraFor(points) {
   };
 }
 
-export function TripMap({ route, you, destination, markers, color = "#1b5e52" }) {
+export function TripMap({ route, path, you, destination, markers, color = "#1b5e52" }) {
   if (Platform.OS !== "ios") return null;
-  const line = routeLine(route);
+  const planned = routeLine(route);
+  const walked = routeLine(path);
+  const line = planned.length > 1 ? planned : walked;
   const pins = [];
   const here = you ? point(you.latitude, you.longitude) : null;
   const place = destination ? point(destination.latitude, destination.longitude) : null;
@@ -69,12 +71,14 @@ export function TripMap({ route, you, destination, markers, color = "#1b5e52" })
       tintColor: marker.color || "#1b5e52",
     });
   });
-  const focus = line.length ? line : pins.map((pin) => pin.coordinates);
+  const focus = [...line, ...walked, ...pins.map((pin) => pin.coordinates)];
+  const camera = cameraFor(focus);
   return (
     <View style={{ height: 260, borderRadius: 22, overflow: "hidden", backgroundColor: "#e7e5df" }}>
       <AppleMaps.View
+        key={`${camera.zoom}-${focus.length}-${line.length}`}
         style={{ width: "100%", height: 260 }}
-        cameraPosition={cameraFor(focus)}
+        cameraPosition={camera}
         markers={pins}
         polylines={line.length > 1 ? [{ id: "route", coordinates: line, color, width: 5 }] : []}
       />

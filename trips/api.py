@@ -163,6 +163,7 @@ def _session_row(session):
         "safe_trip": session.safe_trip,
         "unsafe_active": session.unsafe_active,
         "recording": session.recording,
+        "recording_started_at": session.recording_started_at.isoformat() if session.recording_started_at else None,
         "latitude": session.latitude,
         "longitude": session.longitude,
         "destination_latitude": session.destination_latitude,

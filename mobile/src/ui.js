@@ -73,10 +73,11 @@ export function EmergencyRow() {
   );
 }
 
-export function Screen({ children, footer }) {
+export function Screen({ children, footer, dark }) {
+  const tone = dark ? { backgroundColor: "#1c211e" } : null;
   return (
-    <View style={styles.screenWrap}>
-      <View style={styles.screen}>{children}</View>
+    <View style={[styles.screenWrap, tone]}>
+      <View style={[styles.screen, tone]}>{children}</View>
       {footer}
     </View>
   );

@@ -19,6 +19,13 @@ function appTabs(navigation, current) {
   );
 }
 
+function sessionFrom(payload) {
+  if (!payload) return null;
+  if (payload.session && payload.session.id) return payload.session;
+  if (payload.id) return payload;
+  return null;
+}
+
 function ErrorLine({ error }) {
   if (!error) return null;
   return <Text style={{ color: colors.coral }}>{error}</Text>;
@@ -151,8 +158,16 @@ export function StartScreen({ navigation }) {
   const [destination, setDestination] = useState("");
   const [places, setPlaces] = useState([]);
   const [chosen, setChosen] = useState(null);
+  const [contacts, setContacts] = useState([]);
+  const [share, setShare] = useState([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api("/api/contacts/")
+      .then((data) => setContacts(data.contacts || []))
+      .catch(() => setContacts([]));
+  }, []);
 
   async function findPlaces() {
     setError("");
@@ -188,6 +203,7 @@ export function StartScreen({ navigation }) {
           place_label: place ? place.name : "",
           place_latitude: place ? place.latitude : null,
           place_longitude: place ? place.longitude : null,
+          share_with: share,
         },
       });
       navigation.replace("Live", { sessionId: session.id });
@@ -201,10 +217,12 @@ export function StartScreen({ navigation }) {
   return (
     <Screen>
       <ScrollView contentContainerStyle={{ gap: 12 }}>
-        <Title>Start a session</Title>
+        <Title>Start Safety Session</Title>
+        <Muted>Trip type</Muted>
         <ChoiceRow options={TYPES} value={tripType} onChange={setTripType} />
         <Field value={destination} onChangeText={setDestination} placeholder="Where are you going?" />
         <Button label="Find places" ghost disabled={busy} onPress={findPlaces} />
+        <Muted>Find places to choose a match near campus. Add a city, such as Chicago, Illinois, for somewhere farther away.</Muted>
         {places.map((place) => (
           <Card
             key={`${place.name}-${place.latitude}`}
@@ -216,7 +234,26 @@ export function StartScreen({ navigation }) {
             }}
           />
         ))}
+        <Muted>Share with</Muted>
+        {contacts.length ? (
+          contacts.map((contact) => (
+            <Button
+              key={contact.id}
+              label={`${share.includes(contact.id) ? "Selected · " : ""}${contact.name}${contact.preferred ? " · Preferred" : ""}`}
+              ghost={!share.includes(contact.id)}
+              onPress={() =>
+                setShare((current) =>
+                  current.includes(contact.id) ? current.filter((id) => id !== contact.id) : [...current, contact.id]
+                )
+              }
+            />
+          ))
+        ) : (
+          <Muted>No contacts yet.</Muted>
+        )}
+        <Button label="Add a contact" ghost onPress={() => navigation.navigate("Contacts")} />
         <Muted>Monitoring</Muted>
+        <Muted>Balanced is the recommended setting.</Muted>
         <ChoiceRow
           options={[
             ["cautious", "Cautious"],
@@ -246,9 +283,24 @@ async function here() {
 
 export function SafeScreen({ navigation }) {
   const [places, setPlaces] = useState([]);
-  const [status, setStatus] = useState("Finding places");
+  const [status, setStatus] = useState("Asking for your location.");
+  const [tripType, setTripType] = useState("walk");
+  const [contacts, setContacts] = useState([]);
+  const [share, setShare] = useState([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api("/api/contacts/")
+      .then((data) => {
+        const people = data.contacts || [];
+        setContacts(people);
+        const preferred = people.find((person) => person.preferred);
+        if (preferred) setShare([preferred.id]);
+      })
+      .catch(() => setContacts([]));
+    search();
+  }, []);
 
   async function search() {
     setBusy(true);
@@ -273,8 +325,9 @@ export function SafeScreen({ navigation }) {
       const session = await api("/api/sessions/", {
         method: "POST",
         body: {
-          trip_type: "walk",
+          trip_type: tripType,
           safe_trip: true,
+          share_with: share,
           destination: place.name,
           place_label: place.name,
           place_latitude: place.latitude,
@@ -290,18 +343,41 @@ export function SafeScreen({ navigation }) {
 
   return (
     <Screen>
-      <Title>{status}</Title>
-      <Muted>Closer places rank higher. You pick. A phone text is not sent.</Muted>
-      <ErrorLine error={error} />
-      {!places.length ? <Button label="Share my location" disabled={busy} onPress={search} /> : null}
-      <FlatList
-        data={places}
-        keyExtractor={(place) => `${place.name}-${place.latitude}`}
-        renderItem={({ item }) => (
-          <Card title={item.name} body={item.label} onPress={() => go(item)} />
-        )}
-        contentContainerStyle={{ gap: 10, paddingBottom: 24 }}
-      />
+      <ScrollView contentContainerStyle={{ gap: 12, paddingBottom: 24 }}>
+        <Title>Somewhere safe</Title>
+        <Muted>
+          Share your location to see open places near you. Closer places rank higher. This is not a crime score or a guarantee. If you are in danger, call 911.
+        </Muted>
+        <Muted>{status}</Muted>
+        <Muted>
+          Somewhere safe shares your location with your preferred contact from the start. A phone text is not sent. Two missed check-ins message that contact and open Unsafe Mode.
+        </Muted>
+        <ErrorLine error={error} />
+        {!places.length ? <Button label="Allow location sharing" disabled={busy} onPress={search} /> : null}
+        {places.map((place) => (
+          <Card
+            key={`${place.name}-${place.latitude}`}
+            title={place.name}
+            body={place.label || ""}
+            onPress={() => go(place)}
+          />
+        ))}
+        <Muted>How you will get there</Muted>
+        <ChoiceRow options={TYPES} value={tripType} onChange={setTripType} />
+        <Muted>Share with</Muted>
+        {contacts.map((contact) => (
+          <Button
+            key={contact.id}
+            label={`${share.includes(contact.id) ? "Selected · " : ""}${contact.name}${contact.preferred ? " · Preferred" : ""}`}
+            ghost={!share.includes(contact.id)}
+            onPress={() =>
+              setShare((current) =>
+                current.includes(contact.id) ? current.filter((id) => id !== contact.id) : [...current, contact.id]
+              )
+            }
+          />
+        ))}
+      </ScrollView>
     </Screen>
   );
 }
@@ -334,17 +410,19 @@ export function LiveScreen({ route, navigation }) {
           async (position) => {
             if (position.coords.accuracy > 100) return;
             try {
-              const next = await api(`/api/sessions/${sessionId}/location/`, {
-                method: "POST",
-                body: {
-                  latitude: position.coords.latitude,
-                  longitude: position.coords.longitude,
-                  accuracy: position.coords.accuracy,
-                },
-              });
-              if (!stopped) {
+              const next = sessionFrom(
+                await api(`/api/sessions/${sessionId}/location/`, {
+                  method: "POST",
+                  body: {
+                    latitude: position.coords.latitude,
+                    longitude: position.coords.longitude,
+                    accuracy: position.coords.accuracy,
+                  },
+                })
+              );
+              if (!stopped && next) {
                 setSession(next);
-                if (next.unsafe_active) setUnsafe(true);
+                if (next.unsafe_active || next.trip_type === "unsafe") setUnsafe(true);
               }
             } catch (err) {
               if (!stopped) setError(err.message);
@@ -366,10 +444,11 @@ export function LiveScreen({ route, navigation }) {
   }, [sessionId]);
 
   async function answer(choice) {
-    const next = await api(`/api/sessions/${sessionId}/answer/`, { method: "POST", body: { choice } });
+    const next = sessionFrom(await api(`/api/sessions/${sessionId}/answer/`, { method: "POST", body: { choice } }));
+    if (!next) return;
     setSession(next);
-    if (next.next === "unsafe" || next.unsafe_active) setUnsafe(true);
-    if (next.next === "places") navigation.navigate("Safe");
+    if (next.trip_type === "unsafe" || next.unsafe_active) setUnsafe(true);
+    if (choice === "places") navigation.navigate("Safe");
   }
 
   async function end() {
@@ -389,8 +468,23 @@ export function LiveScreen({ route, navigation }) {
   return (
     <Screen>
       <ScrollView contentContainerStyle={{ gap: 12 }}>
+        <Title>
+          {session.trip_type === "unsafe"
+            ? "Unsafe Mode"
+            : session.status !== "active"
+              ? "Session ended"
+              : session.checkin
+                ? "Check-in"
+                : "Your Trip Is Active"}
+        </Title>
+        <Muted>
+          {session.trip_type === "unsafe"
+            ? "This was not a planned trip."
+            : `${session.trip_label} to ${session.destination}`}
+        </Muted>
         <TripMap
-          route={session.trip_type === "unsafe" ? session.path || session.route : session.route}
+          route={session.route}
+          path={session.path}
           you={
             session.latitude != null
               ? { latitude: session.latitude, longitude: session.longitude }
@@ -407,13 +501,21 @@ export function LiveScreen({ route, navigation }) {
           }
           color={session.trip_type === "unsafe" || session.unsafe_active ? "#9b3048" : "#1b5e52"}
         />
-        <Title>{session.trip_type === "unsafe" ? "Unsafe Mode" : session.destination}</Title>
         <Muted>
-          {session.status !== "active" ? "Ended. " : ""}
-          {session.trip_type === "unsafe"
-            ? "This was not a planned trip. The saved path is on the map."
-            : `${session.trip_label} · ${session.monitoring}. Location is used only while this screen is open.`}
+          {session.status !== "active"
+            ? "This session has ended. Location updates have stopped."
+            : "Location is used only while this screen is open."}
         </Muted>
+        {session.status !== "active" ? (
+          <View style={{ gap: 8 }}>
+            <Title>AI summary</Title>
+            <Muted>
+              {session.ai_summary ||
+                "Written when this trip ends. It covers check-ins, what looked unusual, and any recording."}
+            </Muted>
+            <Muted>Saved in Byway for you to review. It is not sent to a contact. A phone text is not sent.</Muted>
+          </View>
+        ) : null}
         {session.summary ? <Muted>{session.summary}</Muted> : null}
         {session.score ? (
           <Muted>
@@ -424,11 +526,19 @@ export function LiveScreen({ route, navigation }) {
         {session.share_names && session.share_names.length ? (
           <Muted>Location is being shared with {session.share_names.join(", ")}. A phone text is not sent yet.</Muted>
         ) : null}
-        {(session.steps || []).slice(0, 4).map((step) => (
-          <Muted key={step.text}>{step.text}</Muted>
-        ))}
+        {session.steps && session.steps.length ? (
+          <View style={{ gap: 6 }}>
+            <Title>Directions</Title>
+            {session.steps.slice(0, 6).map((step) => (
+              <Muted key={step.text}>
+                {step.text}
+                {step.distance ? ` · ${step.distance}` : ""}
+              </Muted>
+            ))}
+          </View>
+        ) : null}
         <ErrorLine error={error} />
-        {session.checkin ? (
+        {session.checkin && session.trip_type !== "unsafe" ? (
           <View style={{ gap: 8 }}>
             <Title>Check-in</Title>
             {session.checkin.choices.map((choice) => (
@@ -436,21 +546,29 @@ export function LiveScreen({ route, navigation }) {
             ))}
           </View>
         ) : null}
-        {unsafe ? (
+        {unsafe && session.status === "active" ? (
           <View style={{ gap: 8 }}>
-            <Title>Unsafe Mode</Title>
-            <Muted>This trip is in Unsafe Mode. A phone text is not sent.</Muted>
+            <Muted>Unsafe Mode is on. This phone build does not record audio. A phone text is not sent.</Muted>
             <Button
               label="End Unsafe Mode"
               onPress={async () => {
-                const next = await api(`/api/sessions/${sessionId}/unsafe-end/`, { method: "POST", body: {} });
-                setSession(next);
-                setUnsafe(false);
+                const next = sessionFrom(
+                  await api(`/api/sessions/${sessionId}/unsafe-end/`, { method: "POST", body: {} })
+                );
+                if (next) {
+                  setSession(next);
+                  setUnsafe(next.unsafe_active || next.trip_type === "unsafe");
+                }
               }}
             />
           </View>
         ) : null}
-        {session.status === "active" ? <Button label="End session" ghost onPress={end} /> : null}
+        {session.status === "active" && session.trip_type !== "unsafe" ? (
+          <Button label="End session" ghost onPress={end} />
+        ) : null}
+        {session.status === "active" && session.trip_type === "unsafe" ? (
+          <Button label="End Unsafe Mode" onPress={end} />
+        ) : null}
       </ScrollView>
     </Screen>
   );
@@ -631,7 +749,9 @@ export function GroupScreen() {
   return (
     <Screen>
       <ScrollView contentContainerStyle={{ gap: 12 }}>
-        <Title>Group outing</Title>
+        <Title>Invite your group</Title>
+        <Muted>Invite cards are your contacts. Add a name and phone for anyone else. A phone text is not sent.</Muted>
+        {group && group.ready ? (
         <TripMap
           markers={(group && group.members ? group.members : [])
             .map((member, index) => {
@@ -647,7 +767,8 @@ export function GroupScreen() {
             })
             .filter(Boolean)}
         />
-        <Muted>{group && group.note}</Muted>
+        ) : null}
+        <Muted>{group && group.ready ? "Each person is placed at a ready spot. These are not live locations. A phone text is not sent." : "Invite someone to open the outing."}</Muted>
         {contacts.map((contact) => (
           <Button key={contact.id} label={`Invite ${contact.name}`} ghost onPress={() => invite({ contact_id: contact.id })} />
         ))}
@@ -660,9 +781,7 @@ export function GroupScreen() {
         ))}
         {group && group.ready ? (
           <Button label="End the outing" ghost onPress={() => invite({ clear: true })} />
-        ) : (
-          <Muted>Invite someone to open the outing.</Muted>
-        )}
+        ) : null}
       </ScrollView>
     </Screen>
   );
