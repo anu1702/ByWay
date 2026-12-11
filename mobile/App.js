@@ -6,6 +6,7 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 
 import { api, getToken, setToken } from "./src/api";
 import {
+  ContactEditScreen,
   ContactsScreen,
   GroupScreen,
   HomeScreen,
@@ -90,6 +91,7 @@ export default function App() {
             <Stack.Screen name="Live" component={LiveScreen} options={{ title: "Your trip" }} />
             <Stack.Screen name="Group" component={GroupScreen} options={{ title: "Group Mode" }} />
             <Stack.Screen name="Contacts" component={ContactsScreen} options={{ headerShown: false }} />
+            <Stack.Screen name="ContactEdit" component={ContactEditScreen} options={{ title: "Edit" }} />
           </>
         ) : (
           <>

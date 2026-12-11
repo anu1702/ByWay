@@ -3,6 +3,7 @@ import { FlatList, Pressable, ScrollView, Text, View } from "react-native";
 import * as Location from "expo-location";
 
 import { api, setToken } from "./api";
+import { GROUP_SPOTS, TripMap } from "./map";
 import { Brand, Button, Card, ChoiceGrid, Field, Headline, Hello, HeroCard, MonitorRow, Muted, QuietCard, Screen, TabBar, Title, colors } from "./ui";
 
 function appTabs(navigation, current) {
@@ -386,6 +387,24 @@ export function LiveScreen({ route, navigation }) {
   return (
     <Screen>
       <ScrollView contentContainerStyle={{ gap: 12 }}>
+        <TripMap
+          route={session.route}
+          you={
+            session.latitude != null
+              ? { latitude: session.latitude, longitude: session.longitude }
+              : null
+          }
+          destination={
+            session.destination_latitude != null
+              ? {
+                  latitude: session.destination_latitude,
+                  longitude: session.destination_longitude,
+                  title: session.destination,
+                }
+              : null
+          }
+          color={session.unsafe_active ? "#9b3048" : "#1b5e52"}
+        />
         <Title>{session.destination}</Title>
         <Muted>
           {session.trip_label} · {session.monitoring}. Location is used only while this screen is open.
@@ -444,8 +463,11 @@ export function ContactsScreen({ navigation }) {
   }
 
   useEffect(() => {
-    load().catch((err) => setError(err.message));
-  }, []);
+    const unsubscribe = navigation.addListener("focus", () => {
+      load().catch((err) => setError(err.message));
+    });
+    return unsubscribe;
+  }, [navigation]);
 
   async function add() {
     setError("");
@@ -459,20 +481,116 @@ export function ContactsScreen({ navigation }) {
     }
   }
 
+  async function remove(contact) {
+    setError("");
+    try {
+      const data = await api(`/api/contacts/${contact.id}/`, { method: "POST", body: { delete: true } });
+      setContacts(data.contacts || []);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
   return (
     <Screen footer={appTabs(navigation, "contacts")}>
-      <Title>Contacts</Title>
-      <Field value={name} onChangeText={setName} placeholder="Name" />
-      <Field value={phone} onChangeText={setPhone} placeholder="Phone" />
-      <ErrorLine error={error} />
-      <Button label="Add contact" onPress={add} />
-      <FlatList
-        data={contacts}
-        keyExtractor={(item) => String(item.id)}
-        renderItem={({ item }) => (
-          <Card title={item.name} body={item.preferred ? "Preferred" : "Contact"} onPress={() => {}} />
+      <ScrollView contentContainerStyle={{ gap: 12, paddingBottom: 24 }} showsVerticalScrollIndicator={false}>
+        <Title>Contacts</Title>
+        <Muted>People you add here can be chosen in Share with.</Muted>
+        <Field value={name} onChangeText={setName} placeholder="Name" />
+        <Field value={phone} onChangeText={setPhone} placeholder="Phone" />
+        <ErrorLine error={error} />
+        <Button label="Add contact" onPress={add} />
+        {contacts.length ? (
+          contacts.map((contact) => (
+            <View key={contact.id} style={{ gap: 8 }}>
+              <Card
+                title={contact.name}
+                body={contact.preferred ? "Preferred" : contact.custom_rules ? "Custom rules" : "Common rules"}
+                onPress={() => navigation.navigate("ContactEdit", { contact })}
+              />
+              <View style={{ flexDirection: "row", gap: 8 }}>
+                <View style={{ flex: 1 }}>
+                  <Button
+                    label="Edit"
+                    ghost
+                    onPress={() => navigation.navigate("ContactEdit", { contact })}
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Button label="Remove" ghost onPress={() => remove(contact)} />
+                </View>
+              </View>
+            </View>
+          ))
+        ) : (
+          <Muted>No contacts yet.</Muted>
         )}
-      />
+      </ScrollView>
+    </Screen>
+  );
+}
+
+const RULES = [
+  ["checkin", "Open another check-in"],
+  ["location", "Share live location"],
+  ["alert", "Send an alert"],
+];
+
+export function ContactEditScreen({ navigation, route }) {
+  const initial = route.params.contact;
+  const [name, setName] = useState(initial.name);
+  const [phone, setPhone] = useState(initial.phone);
+  const [custom, setCustom] = useState(!!initial.custom_rules);
+  const [rules, setRules] = useState(initial.rules || []);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+
+  function toggle(rule) {
+    setRules((current) => (current.includes(rule) ? current.filter((item) => item !== rule) : [...current, rule]));
+  }
+
+  async function save() {
+    setError("");
+    setSaved(false);
+    try {
+      await api(`/api/contacts/${initial.id}/`, {
+        method: "POST",
+        body: { name, phone, custom_rules: custom, rules },
+      });
+      setSaved(true);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  return (
+    <Screen>
+      <ScrollView contentContainerStyle={{ gap: 12, paddingBottom: 24 }}>
+        <Title>Edit {name || "contact"}</Title>
+        <Field value={name} onChangeText={setName} placeholder="Name" />
+        <Field value={phone} onChangeText={setPhone} placeholder="Phone" />
+        <Muted>Rules for this person</Muted>
+        <MonitorRow
+          options={[
+            ["common", "Same as everyone"],
+            ["custom", "Custom"],
+          ]}
+          value={custom ? "custom" : "common"}
+          onChange={(mode) => setCustom(mode === "custom")}
+        />
+        {custom ? (
+          <>
+            <Muted>If a check-in is missed</Muted>
+            {RULES.map(([id, label]) => (
+              <Button key={id} label={label} ghost={!rules.includes(id)} onPress={() => toggle(id)} />
+            ))}
+          </>
+        ) : null}
+        {saved ? <Muted>Saved for {name}.</Muted> : null}
+        <ErrorLine error={error} />
+        <Button label="Save" onPress={save} />
+        <Button label="Back" ghost onPress={() => navigation.goBack()} />
+      </ScrollView>
     </Screen>
   );
 }
@@ -509,6 +627,21 @@ export function GroupScreen() {
     <Screen>
       <ScrollView contentContainerStyle={{ gap: 12 }}>
         <Title>Group outing</Title>
+        <TripMap
+          markers={(group && group.members ? group.members : [])
+            .map((member, index) => {
+              const spot = GROUP_SPOTS[member.detail];
+              if (!spot) return null;
+              return {
+                id: `${member.name}-${index}`,
+                title: member.name,
+                latitude: spot.latitude,
+                longitude: spot.longitude,
+                color: ["#1b5e52", "#3d5a80", "#8a6a4f"][index % 3],
+              };
+            })
+            .filter(Boolean)}
+        />
         <Muted>{group && group.note}</Muted>
         {contacts.map((contact) => (
           <Button key={contact.id} label={`Invite ${contact.name}`} ghost onPress={() => invite({ contact_id: contact.id })} />
@@ -587,21 +720,33 @@ export function TripsScreen({ navigation }) {
 }
 
 export function ProfileScreen({ navigation, onSignedOut }) {
-  const [profile, setProfile] = useState(null);
+  const [profile, setProfile] = useState({
+    name: "",
+    username: "",
+    monitoring: "balanced",
+    audio: "7",
+    location: "30",
+    escalation: "contacts",
+  });
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
     api("/api/profile/")
-      .then(setProfile)
+      .then((next) => setProfile((current) => ({ ...current, ...next })))
       .catch((err) => setError(err.message));
   }, []);
 
-  async function save(next) {
+  function choose(key, value) {
+    setSaved(false);
+    setProfile((current) => ({ ...current, [key]: value }));
+  }
+
+  async function save() {
     setSaved(false);
     setError("");
     try {
-      setProfile(await api("/api/profile/", { method: "POST", body: next }));
+      setProfile(await api("/api/profile/", { method: "POST", body: profile }));
       setSaved(true);
     } catch (err) {
       setError(err.message);
@@ -612,54 +757,52 @@ export function ProfileScreen({ navigation, onSignedOut }) {
     <Screen footer={appTabs(navigation, "profile")}>
       <ScrollView contentContainerStyle={{ gap: 14, paddingBottom: 24 }} showsVerticalScrollIndicator={false}>
         <Title>Profile</Title>
-        {profile ? (
-          <>
-            <Text style={{ color: colors.ink, fontSize: 22, fontWeight: "700" }}>{profile.name}</Text>
-            <Muted>Signed in as {profile.username}.</Muted>
-            <Muted>Monitoring sensitivity</Muted>
-            <MonitorRow
-              options={[
-                ["cautious", "Cautious"],
-                ["balanced", "Balanced"],
-                ["calm", "Calm"],
-              ]}
-              value={profile.monitoring}
-              onChange={(monitoring) => save({ ...profile, monitoring })}
-            />
-            <Muted>Audio retention</Muted>
-            <MonitorRow
-              options={[
-                ["1", "1 day"],
-                ["7", "7 days"],
-                ["keep", "Until I delete"],
-              ]}
-              value={profile.audio}
-              onChange={(audio) => save({ ...profile, audio })}
-            />
-            <Muted>Location retention</Muted>
-            <MonitorRow
-              options={[
-                ["7", "7 days"],
-                ["30", "30 days"],
-                ["keep", "Until I delete"],
-              ]}
-              value={profile.location}
-              onChange={(location) => save({ ...profile, location })}
-            />
-            <Muted>Auto escalation</Muted>
-            <MonitorRow
-              options={[
-                ["contacts", "Contacts only"],
-                ["ask", "Ask me"],
-                ["off", "Off"],
-              ]}
-              value={profile.escalation}
-              onChange={(escalation) => save({ ...profile, escalation })}
-            />
-          </>
-        ) : null}
+        {profile.name ? <Text style={{ color: colors.ink, fontSize: 22, fontWeight: "700" }}>{profile.name}</Text> : null}
+        {profile.username ? <Muted>Signed in as {profile.username}.</Muted> : null}
+        <Title>Preferences</Title>
+        <Muted>Monitoring sensitivity</Muted>
+        <MonitorRow
+          options={[
+            ["cautious", "Cautious"],
+            ["balanced", "Balanced"],
+            ["calm", "Calm"],
+          ]}
+          value={profile.monitoring}
+          onChange={(monitoring) => choose("monitoring", monitoring)}
+        />
+        <Muted>Audio retention</Muted>
+        <MonitorRow
+          options={[
+            ["1", "1 day"],
+            ["7", "7 days"],
+            ["keep", "Until I delete"],
+          ]}
+          value={profile.audio}
+          onChange={(audio) => choose("audio", audio)}
+        />
+        <Muted>Location retention</Muted>
+        <MonitorRow
+          options={[
+            ["7", "7 days"],
+            ["30", "30 days"],
+            ["keep", "Until I delete"],
+          ]}
+          value={profile.location}
+          onChange={(location) => choose("location", location)}
+        />
+        <Muted>Auto escalation</Muted>
+        <MonitorRow
+          options={[
+            ["contacts", "Contacts only"],
+            ["ask", "Ask me"],
+            ["off", "Off"],
+          ]}
+          value={profile.escalation}
+          onChange={(escalation) => choose("escalation", escalation)}
+        />
         {saved ? <Muted>Preferences saved for this account.</Muted> : null}
         <ErrorLine error={error} />
+        <Button label="Save preferences" onPress={save} />
         <Button
           label="Log out"
           ghost

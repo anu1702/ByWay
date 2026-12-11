@@ -12,7 +12,8 @@
         {
           "locationWhenInUsePermission": "Byway uses your location while a safety session is open."
         }
-      ]
+      ],
+      "expo-maps"
     ],
     "ios": {
       "bundleIdentifier": "com.anushkagosavi.byway",

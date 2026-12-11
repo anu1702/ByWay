@@ -7,6 +7,7 @@ urlpatterns = [
     path("register/", api.api_register, name="api_register"),
     path("me/", api.api_me, name="api_me"),
     path("contacts/", api.api_contacts, name="api_contacts"),
+    path("contacts/<int:contact_id>/", api.api_contact_detail, name="api_contact_detail"),
     path("places/search/", api.api_place_search, name="api_place_search"),
     path("safe/search/", api.api_safe_search, name="api_safe_search"),
     path("sessions/", api.api_session_begin, name="api_session_begin"),

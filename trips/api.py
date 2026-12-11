@@ -90,7 +90,19 @@ def _contact_row(contact, preferred_id):
         "name": contact.name,
         "phone": contact.phone,
         "preferred": contact.id == preferred_id,
+        "custom_rules": contact.custom_rules,
+        "rules": contact.selected_rules(),
     }
+
+
+def _contact_list(user):
+    preferred = _preferred_contact(user)
+    preferred_id = preferred.id if preferred else None
+    rows = [
+        _contact_row(contact, preferred_id)
+        for contact in Contact.objects.filter(user=user)
+    ]
+    return JsonResponse({"contacts": rows})
 
 
 def _checkin_row(session):
@@ -209,30 +221,60 @@ def api_me(request):
     return JsonResponse(_account(request.user, issue_token(request.user)))
 
 
+def _clean_contact(data, contact=None):
+    name = str(data.get("name") if "name" in data else (contact.name if contact else "")).strip()
+    phone = str(data.get("phone") if "phone" in data else (contact.phone if contact else "")).strip()
+    digits = "".join(character for character in phone if character.isdigit())
+    if not name or not phone:
+        return None, JsonResponse({"error": "Add a name and a phone number."}, status=400)
+    if len(name) > 80 or len(phone) > 32 or len(digits) < 7:
+        return None, JsonResponse({"error": "Check the name and phone number."}, status=400)
+    return (name, phone), None
+
+
 @_auth
 @require_http_methods(["GET", "POST"])
 def api_contacts(request):
-    preferred = _preferred_contact(request.user)
-    preferred_id = preferred.id if preferred else None
     if request.method == "POST":
         data = _json(request) or {}
-        name = str(data.get("name") or "").strip()
-        phone = str(data.get("phone") or "").strip()
-        digits = "".join(character for character in phone if character.isdigit())
-        if not name or not phone:
-            return JsonResponse({"error": "Add a name and a phone number."}, status=400)
-        if len(name) > 80 or len(phone) > 32 or len(digits) < 7:
-            return JsonResponse({"error": "Check the name and phone number."}, status=400)
+        cleaned, error = _clean_contact(data)
+        if error:
+            return error
+        name, phone = cleaned
         if Contact.objects.filter(user=request.user, name__iexact=name, phone=phone).exists():
             return JsonResponse({"error": "That contact is already saved."}, status=400)
         Contact.objects.create(user=request.user, name=name, phone=phone)
-        preferred = _preferred_contact(request.user)
-        preferred_id = preferred.id if preferred else None
-    rows = [
-        _contact_row(contact, preferred_id)
-        for contact in Contact.objects.filter(user=request.user)
-    ]
-    return JsonResponse({"contacts": rows})
+    return _contact_list(request.user)
+
+
+@_auth
+@require_http_methods(["POST"])
+def api_contact_detail(request, contact_id):
+    contact = Contact.objects.filter(user=request.user, pk=contact_id).first()
+    if contact is None:
+        return JsonResponse({"error": "That contact is not on your list."}, status=404)
+    data = _json(request) or {}
+    if data.get("delete"):
+        contact.delete()
+        return _contact_list(request.user)
+    cleaned, error = _clean_contact(data, contact)
+    if error:
+        return error
+    name, phone = cleaned
+    duplicate = Contact.objects.filter(user=request.user, name__iexact=name, phone=phone).exclude(pk=contact.id)
+    if duplicate.exists():
+        return JsonResponse({"error": "That contact is already saved."}, status=400)
+    contact.name = name
+    contact.phone = phone
+    if "custom_rules" in data:
+        contact.custom_rules = data.get("custom_rules") in {True, "1", 1}
+    if contact.custom_rules:
+        rules = data.get("rules") if isinstance(data.get("rules"), list) else []
+        contact.checkin = "checkin" in rules
+        contact.share_location = "location" in rules
+        contact.send_alert = "alert" in rules
+    contact.save()
+    return _contact_list(request.user)
 
 
 @_auth
